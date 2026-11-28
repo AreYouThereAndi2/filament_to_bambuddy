@@ -293,3 +293,209 @@ class TestPermissions:
             r = client.post("/api/print/raw", data=b"x")
         assert r.status_code == 403 and r.get_json()["error"] == "csrf"
         post.assert_not_called()
+
+
+# ── v0.2.0: rolls, images, documents ──
+STATUS_V2 = dict(STATUS, version="0.2.0", api="0.2", keys=1,
+                 media={"loaded": "dymo-99012", "name": "Dymo 99012 (36 × 89)", "kind": "label",
+                        "layout_w_dots": 712, "layout_h_dots": 288})
+MEDIA = {"ok": True, "loaded": "dymo-99012", "media": [
+    {"id": "typonos-50x30", "name": "TYPONOS 50 × 30", "kind": "label", "width_mm": 50, "length_mm": 30,
+     "rotation": 0, "layout_w_dots": 384, "layout_h_dots": 240},
+    {"id": "dymo-99012", "name": "Dymo 99012 (36 × 89)", "kind": "label", "width_mm": 36, "length_mm": 89,
+     "rotation": 90, "layout_w_dots": 712, "layout_h_dots": 288}]}
+
+
+class TestMedia:
+    def test_listed(self, client, bridge):
+        with patch("requests.get", return_value=_resp(200, MEDIA)) as get:
+            d = client.get("/api/print/media").get_json()
+        assert d["loaded"] == "dymo-99012" and len(d["media"]) == 2
+        assert get.call_args.args[0] == "http://printbridge.local/api/media"
+        assert get.call_args.kwargs["headers"]["X-Api-Key"] == "s3cret-key"
+
+    def test_old_bridge_is_501(self, client, bridge):
+        with patch("requests.get", side_effect=[_resp(404, {"ok": False, "error": "not found"}), _resp(200, STATUS)]):
+            r = client.get("/api/print/media")
+        assert r.status_code == 501 and r.get_json()["error"] == "bridge too old"
+
+    def test_404_of_a_new_bridge_passed_on(self, client, bridge):
+        with patch("requests.get", side_effect=[_resp(404, {"ok": False, "error": "unknown media"}), _resp(200, STATUS_V2)]):
+            r = client.get("/api/print/media")
+        assert r.status_code == 404 and r.get_json()["error"] == "unknown media"
+
+    def test_not_configured_and_unreachable(self, client, monkeypatch):
+        assert client.get("/api/print/media").status_code == 503
+        monkeypatch.setenv("PRINT_BRIDGE_URL", "http://printbridge.local")
+        with patch("requests.get", side_effect=requests.ConnectionError("down")):
+            assert client.get("/api/print/media").get_json()["error"] == "unreachable"
+
+    def test_loaded_set(self, client, bridge):
+        with patch("requests.post", return_value=_resp(200, {"ok": True, "loaded": "dymo-99015"})) as post:
+            d = client.post("/api/print/media/loaded", json={"id": "dymo-99015"}).get_json()
+        assert d["loaded"] == "dymo-99015"
+        assert post.call_args.args[0] == "http://printbridge.local/api/media/loaded"
+        assert post.call_args.kwargs["json"] == {"id": "dymo-99015"}
+
+    def test_loaded_needs_admin_key_on_the_bridge(self, client, bridge):
+        with patch("requests.post", return_value=_resp(403, {"ok": False, "error": "scope"})):
+            r = client.post("/api/print/media/loaded", json={"id": "dymo-99015"})
+        assert r.status_code == 403 and r.get_json() == {"ok": False, "error": "scope", "need": "admin"}
+
+    @pytest.mark.parametrize("body", [{"id": "../admin"}, {"id": "A"}, {"id": ""}, {}, ["x"], {"id": "x" * 25}])
+    def test_loaded_bad_id(self, client, bridge, body):
+        with patch("requests.post") as post:
+            assert client.post("/api/print/media/loaded", json=body).status_code == 400
+        post.assert_not_called()
+
+    def test_loaded_on_old_bridge(self, client, bridge):
+        with patch("requests.post", return_value=_resp(404, {"ok": False})), \
+             patch("requests.get", return_value=_resp(200, STATUS)):
+            r = client.post("/api/print/media/loaded", json={"id": "dymo-99015"})
+        assert r.status_code == 501
+
+    def test_test_print_for_a_roll(self, client, bridge):
+        with patch("requests.post", return_value=_resp(200, {"ok": True})) as post:
+            assert client.post("/api/print/test?media=dymo-99012").status_code == 200
+            assert client.post("/api/print/test?media=../x").status_code == 400
+        assert post.call_args_list[0].args[0] == "http://printbridge.local/api/test?media=dymo-99012"
+        assert post.call_count == 1
+
+    def test_media_profile_for_the_server(self, bridge):
+        with patch("requests.get", return_value=_resp(200, MEDIA)):
+            assert print_bridge.media_profile()["id"] == "dymo-99012"
+            assert print_bridge.media_profile("typonos-50x30")["layout_w_dots"] == 384
+            assert print_bridge.media_profile("nope") is None
+        with patch("requests.get", side_effect=requests.ConnectionError("down")):
+            assert print_bridge.media_profile() is None
+
+
+class TestBitmap:
+    W, H = 712, 288
+    BITS = bytes([0x80]) + bytes((712 + 7) // 8 * 288 - 1)
+
+    def _post(self, client, query="?media=dymo-99012&copies=2", body=None, w=W, h=H):
+        return client.post("/api/print/bitmap" + query, data=self.BITS if body is None else body,
+                           headers={"X-Width": str(w), "X-Height": str(h)}, content_type="application/octet-stream")
+
+    def test_forwarded(self, client, bridge):
+        with patch("requests.post", return_value=_resp(200, {"ok": True, "ms": 2000})) as post:
+            r = self._post(client)
+        assert r.status_code == 200
+        kw = post.call_args.kwargs
+        assert post.call_args.args[0] == "http://printbridge.local/api/print/bitmap"
+        assert kw["params"] == {"media": "dymo-99012", "copies": "2"} and kw["data"] == self.BITS
+        assert kw["headers"]["X-Width"] == "712" and kw["headers"]["X-Height"] == "288"
+        assert kw["headers"]["X-Api-Key"] == "s3cret-key" and kw["allow_redirects"] is False
+
+    def test_pbm_needs_no_size(self, client, bridge):
+        pbm = b"P4\n8 2\n\xff\x00"
+        with patch("requests.post", return_value=_resp(200, {"ok": True})) as post:
+            assert client.post("/api/print/bitmap", data=pbm).status_code == 200
+        assert post.call_args.kwargs["headers"]["Content-Type"] == "image/x-portable-bitmap"
+        assert post.call_args.kwargs["params"] == {}
+
+    @pytest.mark.parametrize("query, w, h, body", [
+        ("?media=Dymo", 712, 288, None), ("?copies=0", 712, 288, None), ("?copies=21", 712, 288, None),
+        ("?copies=x", 712, 288, None), ("", 700, 288, None), ("", 0, 288, None), ("", 712, 288, b"\x00" * 10)])
+    def test_refused(self, client, bridge, query, w, h, body):
+        with patch("requests.post") as post:
+            assert self._post(client, query, body, w, h).status_code == 400
+        post.assert_not_called()
+
+    def test_too_large_and_empty(self, client, bridge):
+        with patch("requests.post") as post:
+            assert self._post(client, "", b"\x00" * (print_bridge.MAX_JOB_BYTES + 8), 8, 1).status_code == 413
+            assert self._post(client, "", b"").status_code == 400
+        post.assert_not_called()
+
+    @pytest.mark.parametrize("status, payload", [
+        (409, {"ok": False, "error": "media mismatch", "loaded": "dymo-99015", "requested": "dymo-99012"}),
+        (400, {"ok": False, "error": "too large", "layout_w_dots": 384, "layout_h_dots": 240}),
+        (403, {"ok": False, "error": "scope"}), (401, {"ok": False, "error": "api key"}),
+        (409, {"ok": False, "error": "busy"})])
+    def test_bridge_errors_passed_on(self, client, bridge, status, payload):
+        with patch("requests.post", return_value=_resp(status, payload)):
+            r = self._post(client)
+        assert r.status_code == status and r.get_json() == payload
+
+    def test_old_bridge_is_501(self, client, bridge):
+        with patch("requests.post", return_value=_resp(404, {"ok": False})), \
+             patch("requests.get", return_value=_resp(200, STATUS)):
+            r = self._post(client)
+        assert r.status_code == 501 and r.get_json()["error"] == "bridge too old"
+
+    def test_unreachable(self, client, bridge):
+        with patch("requests.post", side_effect=requests.Timeout("slow")):
+            assert self._post(client).status_code == 502
+
+
+DOCUMENT = {"media": "receipt-50", "items": [{"type": "text", "text": "Auftrag 4711 – 19,99 €", "size": 2}]}
+
+
+class TestDocument:
+    DOC = DOCUMENT
+
+    def test_printed(self, client, bridge):
+        with patch("requests.post", return_value=_resp(200, {"ok": True})) as post:
+            assert client.post("/api/print/document", json=self.DOC).status_code == 200
+        assert post.call_args.args[0] == "http://printbridge.local/api/print/document"
+        assert post.call_args.kwargs["params"] is None
+        assert json.loads(post.call_args.kwargs["data"]) == self.DOC
+
+    def test_preview_returns_pbm(self, client, bridge):
+        r_ok = _resp(200, None)
+        r_ok.content = b"P4\n8 1\n\xff"
+        with patch("requests.post", return_value=r_ok) as post:
+            for url in ("/api/print/document?preview=1", "/api/print/document/preview"):
+                r = client.post(url, json=self.DOC)
+                assert r.status_code == 200 and r.mimetype == "image/x-portable-bitmap" and r.data == r_ok.content
+        assert post.call_args.kwargs["params"] == {"preview": "1"}
+
+    def test_preview_not_pbm(self, client, bridge):
+        r_bad = _resp(200, None)
+        r_bad.content = b"<html>"
+        with patch("requests.post", return_value=r_bad):
+            assert client.post("/api/print/document/preview", json=self.DOC).status_code == 502
+
+    def test_does_not_fit_passed_on(self, client, bridge):
+        with patch("requests.post", return_value=_resp(400, {"ok": False, "error": "does not fit", "need_h_dots": 600})):
+            r = client.post("/api/print/document", json=dict(self.DOC, media="dymo-99012"))
+        assert r.status_code == 400 and r.get_json()["error"] == "does not fit"
+
+    @pytest.mark.parametrize("body", [b"{", b"[]", b'{"items": 3}', b'{"items": [], "media": "Bad Id"}'])
+    def test_refused(self, client, bridge, body):
+        with patch("requests.post") as post:
+            assert client.post("/api/print/document", data=body, content_type="application/json").status_code == 400
+        post.assert_not_called()
+
+    def test_old_bridge_is_501(self, client, bridge):
+        with patch("requests.post", return_value=_resp(404, {"ok": False})), \
+             patch("requests.get", return_value=_resp(200, STATUS)):
+            assert client.post("/api/print/document", json=self.DOC).status_code == 501
+
+
+class TestMediaPermissions:
+    signed_in = TestPermissions.signed_in
+    _login = TestPermissions._login
+
+    def test_media_routes_listed(self):
+        rp = auth.ROUTE_PERMISSIONS
+        for path in ("/api/print/bitmap", "/api/print/document", "/api/print/document/preview"):
+            assert rp[("POST", path)] == auth.INVENTORY_READ
+        assert rp[("GET", "/api/print/media")] == auth.INVENTORY_READ
+        assert rp[("POST", "/api/print/media/loaded")] == auth.SETTINGS_UPDATE
+
+    def test_reader_may_print_not_change_the_roll(self, client, signed_in, monkeypatch):
+        h = self._login(client, monkeypatch, ["inventory:read"])
+        with patch("requests.post", return_value=_resp(200, {"ok": True})) as post:
+            assert client.post("/api/print/bitmap", data=b"\xff", headers=dict(h, **{"X-Width": "8", "X-Height": "1"}),
+                               content_type="application/octet-stream").status_code == 200
+            r = client.post("/api/print/media/loaded", json={"id": "dymo-99015"}, headers=h)
+        assert r.status_code == 403 and r.get_json()["permission"] == "settings:update"
+        assert post.call_count == 1
+
+    def test_settings_may_change_the_roll(self, client, signed_in, monkeypatch):
+        h = self._login(client, monkeypatch, ["inventory:read", "settings:update"])
+        with patch("requests.post", return_value=_resp(200, {"ok": True, "loaded": "dymo-99015"})):
+            assert client.post("/api/print/media/loaded", json={"id": "dymo-99015"}, headers=h).status_code == 200

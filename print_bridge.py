@@ -13,6 +13,18 @@ the bridge (plain http) itself, so this server passes the job on:
     GET  /api/print/bridge    the address set, whether a key is set (never the key)
     POST /api/print/bridge    {"url": "...", "key": "..."} kept on the server
 
+From bridge v0.2.0 on (its status carries "api"), rolls and images:
+
+    GET  /api/print/media             the bridge's /api/media: the roll profiles, the loaded one
+    POST /api/print/media/loaded      {"id": "..."}: another roll loaded (an admin key on the bridge)
+    POST /api/print/bitmap?media=&copies=   a 1-bit image (PBM P4, or raw rows with
+                                      X-Width / X-Height) -> bridge /api/print/bitmap
+    POST /api/print/document          a JSON document the bridge lays out and prints
+    POST /api/print/document/preview  the same, the bridge's PBM back instead of a print
+
+An older bridge has none of these: they answer 501 {"error": "bridge too
+old"} and the page prints the TSPL it builds itself, as before.
+
 The address and key come from PRINT_BRIDGE_URL / PRINT_BRIDGE_KEY, and can
 be set on the page (More → Print bridge); those win and are kept in
 `print_bridge.json` next to the settings (mode 600: the key is in it). Only
@@ -41,6 +53,10 @@ STATUS_TIMEOUT = 3
 # The bridge answers when the bytes are out, at most 30 s after it started.
 PRINT_TIMEOUT = (3, 40)
 MAX_KEY_LEN = 128
+MAX_DOC_BYTES = 256 * 1024
+MAX_DOTS = 4096           # an image side, in dots: far more than any roll
+MAX_COPIES = 20
+_MEDIA_RE = re.compile(r"^[a-z0-9-]{1,24}$")
 _HOST_RE = re.compile(r"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,62})?)(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62})?)*\.?$")
 _IPV6_RE = re.compile(r"^\[[0-9A-Fa-f:.]+\]$")
 
@@ -82,6 +98,41 @@ def _clean_key(raw) -> str | None:
     if len(key) > MAX_KEY_LEN or any(ord(c) < 32 or ord(c) > 126 for c in key):
         return None
     return key
+
+
+def clean_media(raw) -> str | None:
+    """A roll profile's id as the bridge names them ("dymo-99012"), else None."""
+    return raw if isinstance(raw, str) and _MEDIA_RE.match(raw) else None
+
+
+def bridge_api(status: dict | None) -> str | None:
+    """The bridge's API version from its status ("0.2"), None for v0.1.0,
+    which has no rolls, bitmaps or documents."""
+    api = status.get("api") if isinstance(status, dict) else None
+    return str(api) if isinstance(api, (str, int, float)) and str(api) else None
+
+
+# The config of the app this module was set up in (init_app), for media_profile().
+_state: dict = {}
+
+
+def media_profile(media_id: str | None = None) -> dict | None:
+    """The bridge's profile of a roll (the loaded one without an id), as
+    GET /api/media lists it; None when there is no bridge, it is too old or
+    does not answer, or has no such roll. For the server's own labels."""
+    cfg = _state["config"]() if "config" in _state else None
+    if not cfg or not cfg["url"]:
+        return None
+    try:
+        r = requests.get(cfg["url"] + "/api/media", headers=_state["headers"](cfg),
+                         timeout=STATUS_TIMEOUT, allow_redirects=False)
+        data = r.json()
+    except (requests.RequestException, ValueError):
+        return None
+    if not r.ok or not isinstance(data, dict) or not isinstance(data.get("media"), list):
+        return None
+    want = media_id or data.get("loaded")
+    return next((m for m in data["media"] if isinstance(m, dict) and m.get("id") == want), None)
 
 
 def init_app(app, ctx) -> None:
@@ -139,6 +190,8 @@ def init_app(app, ctx) -> None:
             return jsonify(ok=False, error="bad answer", status=r.status_code), 502
         return jsonify(data), r.status_code
 
+    _state.update(config=config, headers=headers)
+
     def not_configured():
         return jsonify(ok=False, error="not configured"), 503
 
@@ -190,12 +243,160 @@ def init_app(app, ctx) -> None:
         cfg = config()
         if not cfg["url"]:
             return not_configured()
+        media = request.args.get("media")
+        path = "/api/test"
+        if media:
+            if clean_media(media) is None:
+                return jsonify(ok=False, error="media"), 400
+            path += "?media=" + media
         try:
-            r = requests.post(cfg["url"] + "/api/test", headers=headers(cfg),
+            r = requests.post(cfg["url"] + path, headers=headers(cfg),
                               timeout=PRINT_TIMEOUT, allow_redirects=False)
         except requests.RequestException as e:
             return unreachable("test", e)
         return answer(r)
+
+    # ── v0.2.0: rolls, images, documents ──
+    def too_old_or(r, what: str, cfg: dict) -> Response:
+        """The bridge's answer; a 404 or 405 from a bridge whose status has
+        no "api" (v0.1.0, which does not know the path) is 501 "bridge too old"."""
+        if r.status_code in (404, 405):
+            try:
+                s = requests.get(cfg["url"] + "/api/status", headers=headers(cfg),
+                                 timeout=STATUS_TIMEOUT, allow_redirects=False).json()
+            except (requests.RequestException, ValueError):
+                s = None
+            if not bridge_api(s):
+                log.info("print bridge %s: the bridge is older than v0.2.0", what)
+                return jsonify(ok=False, error="bridge too old"), 501
+        return answer(r)
+
+    def capped_body(limit: int):
+        """The request's bytes, or the answer refusing them."""
+        if (request.content_length or 0) > limit:
+            return None, (jsonify(ok=False, error="too large", max=limit), 413)
+        body = request.get_data(cache=False)
+        if len(body) > limit:
+            return None, (jsonify(ok=False, error="too large", max=limit), 413)
+        if not body:
+            return None, (jsonify(ok=False, error="empty"), 400)
+        return body, None
+
+    @app.get("/api/print/media")
+    def print_media():
+        cfg = config()
+        if not cfg["url"]:
+            return not_configured()
+        try:
+            r = requests.get(cfg["url"] + "/api/media", headers=headers(cfg),
+                             timeout=STATUS_TIMEOUT, allow_redirects=False)
+        except requests.RequestException as e:
+            return unreachable("media", e)
+        return too_old_or(r, "media", cfg)
+
+    @app.post("/api/print/media/loaded")
+    def print_media_loaded():
+        """{"id": "..."}: the roll now in the printer. The bridge wants an
+        admin key for it; a print-only key gets its 403 "scope" back."""
+        cfg = config()
+        if not cfg["url"]:
+            return not_configured()
+        body = request.get_json(force=True, silent=True)
+        media = clean_media(body.get("id")) if isinstance(body, dict) else None
+        if media is None:
+            return jsonify(ok=False, error="media"), 400
+        try:
+            r = requests.post(cfg["url"] + "/api/media/loaded", json={"id": media}, headers=headers(cfg),
+                              timeout=STATUS_TIMEOUT, allow_redirects=False)
+        except requests.RequestException as e:
+            return unreachable("media loaded", e)
+        log.info("print bridge: roll %s loaded: HTTP %s", media, r.status_code)
+        if r.status_code == 403:
+            # The key f2b has may print, not change the bridge's settings.
+            return jsonify(ok=False, error="scope", need="admin"), 403
+        return too_old_or(r, "media loaded", cfg)
+
+    @app.post("/api/print/bitmap")
+    def print_bitmap():
+        """A label as a 1-bit image in reading orientation (the bridge turns
+        it for the roll): PBM P4, or raw rows (MSB first, 1 black, each row
+        whole bytes) with X-Width and X-Height."""
+        cfg = config()
+        if not cfg["url"]:
+            return not_configured()
+        params = {}
+        if request.args.get("media"):
+            if clean_media(request.args["media"]) is None:
+                return jsonify(ok=False, error="media"), 400
+            params["media"] = request.args["media"]
+        if request.args.get("copies"):
+            try:
+                copies = int(request.args["copies"])
+            except ValueError:
+                copies = 0
+            if not 1 <= copies <= MAX_COPIES:
+                return jsonify(ok=False, error="copies", max=MAX_COPIES), 400
+            params["copies"] = str(copies)
+        body, refused = capped_body(MAX_JOB_BYTES)
+        if refused:
+            return refused
+        extra = {"Content-Type": "application/octet-stream"}
+        if body[:2] == b"P4":
+            extra["Content-Type"] = "image/x-portable-bitmap"
+        else:
+            try:
+                w, h = int(request.headers.get("X-Width", "")), int(request.headers.get("X-Height", ""))
+            except ValueError:
+                return jsonify(ok=False, error="size"), 400
+            if not (1 <= w <= MAX_DOTS and 1 <= h <= MAX_DOTS) or len(body) != (w + 7) // 8 * h:
+                return jsonify(ok=False, error="size"), 400
+            extra.update({"X-Width": str(w), "X-Height": str(h)})
+        try:
+            r = requests.post(cfg["url"] + "/api/print/bitmap", params=params, data=body,
+                              headers=headers(cfg, extra), timeout=PRINT_TIMEOUT, allow_redirects=False)
+        except requests.RequestException as e:
+            return unreachable("bitmap", e)
+        log.info("label image of %d bytes to the print bridge (%s): HTTP %s", len(body),
+                 params.get("media", "loaded roll"), r.status_code)
+        return too_old_or(r, "bitmap", cfg)
+
+    def document(preview: bool):
+        cfg = config()
+        if not cfg["url"]:
+            return not_configured()
+        body, refused = capped_body(MAX_DOC_BYTES)
+        if refused:
+            return refused
+        try:
+            doc = json.loads(body)
+        except ValueError:
+            doc = None
+        if not isinstance(doc, dict) or not isinstance(doc.get("items"), list):
+            return jsonify(ok=False, error="body"), 400
+        if doc.get("media") is not None and clean_media(doc.get("media")) is None:
+            return jsonify(ok=False, error="media"), 400
+        try:
+            r = requests.post(cfg["url"] + "/api/print/document", params={"preview": "1"} if preview else None,
+                              data=body, headers=headers(cfg, {"Content-Type": "application/json"}),
+                              timeout=PRINT_TIMEOUT, allow_redirects=False)
+        except requests.RequestException as e:
+            return unreachable("document", e)
+        if preview and r.ok:
+            data = r.content if isinstance(r.content, (bytes, bytearray)) else b""
+            if data[:2] != b"P4" or len(data) > 4 * MAX_JOB_BYTES:
+                return jsonify(ok=False, error="bad answer", status=r.status_code), 502
+            return Response(bytes(data), mimetype="image/x-portable-bitmap", headers={"Cache-Control": "no-store"})
+        return too_old_or(r, "document", cfg)
+
+    @app.post("/api/print/document")
+    def print_document():
+        """A document the bridge lays out itself (text, columns, lines, QR,
+        barcodes, images); ?preview=1 returns its PBM instead of printing."""
+        return document(request.args.get("preview") in ("1", "true"))
+
+    @app.post("/api/print/document/preview")
+    def print_document_preview():
+        return document(True)
 
     def settings_view():
         cfg, s = config(), stored()

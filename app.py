@@ -1968,30 +1968,47 @@ def _label_layout_file() -> Path:
     return SETTINGS_FILE.with_name("label_layout.json")
 
 
-def _label_layout() -> dict:
-    import label_render
+def _label_layout_raw() -> dict:
     try:
         raw = json.loads(_label_layout_file().read_text())
     except Exception:
         raw = {}
-    return label_render.clean_config(raw)
+    return raw if isinstance(raw, dict) else {}
+
+
+def _label_layout(media=None) -> dict:
+    import label_render
+    return label_render.stored_layout(_label_layout_raw(), media)[0]
 
 
 @app.get("/api/label-layout")
 def get_label_layout():
-    """The layout kept here, and whether one was ever saved."""
-    return jsonify(ok=True, saved=_label_layout_file().exists(), layout=_label_layout())
+    """The layout kept here, and whether one was ever saved. ?media=<roll>
+    the one kept for that roll of the print bridge (until it has its own:
+    the one from before rolls, saved false)."""
+    import label_render
+    media = request.args.get("media")
+    if label_render.roll_key(media) is None:
+        return jsonify(ok=False, error="media"), 400
+    cfg, saved = label_render.stored_layout(_label_layout_raw(), media)
+    if not _label_layout_file().exists():
+        saved = False
+    return jsonify(ok=True, saved=saved, media=label_render.roll_key(media) or None, layout=cfg)
 
 
 @app.post("/api/label-layout")
 def set_label_layout():
-    """The page's layout, kept for the scale's labels."""
+    """The page's layout, kept for the scale's labels; ?media=<roll> for
+    that roll only, the others' kept as they are."""
     import label_render
-    cfg = label_render.clean_config(request.get_json(force=True, silent=True))
+    media = request.args.get("media")
+    if label_render.roll_key(media) is None:
+        return jsonify(ok=False, error="media"), 400
+    raw, cfg = label_render.store_layout(_label_layout_raw(), media, request.get_json(force=True, silent=True))
     tmp = _label_layout_file().with_suffix(".tmp")
-    tmp.write_text(json.dumps(cfg, indent=1))
+    tmp.write_text(json.dumps(raw, indent=1))
     tmp.replace(_label_layout_file())
-    return jsonify(ok=True, layout=cfg)
+    return jsonify(ok=True, media=label_render.roll_key(media) or None, layout=cfg)
 
 
 @app.get("/api/label/<int:spool_id>.<fmt>")
@@ -1999,16 +2016,28 @@ def own_label(spool_id: int, fmt: str):
     """A spool's label in the kept layout: .png to look at, .bits for a
     printer (rows of bytes, a 1 bit black, X-Width and X-Height saying the
     size). ?w= and ?l= give the roll in mm, else the layout's own.
+    ?media=<roll> (or "loaded"): the layout kept for that roll of the
+    print bridge, at its size, only the part the head prints - what the
+    bridge's /api/print/bitmap takes as it is.
     ?twoup=stack (or v) / side (or h) / 1 (the kept direction) puts the
     label twice on the roll's label, half size, to cut apart."""
     import label_render
+    import print_bridge
     if fmt not in ("png", "bits"):
         return jsonify(ok=False, error="format"), 404
+    media, geom = request.args.get("media"), None
+    if media:
+        if media != "loaded" and label_render.roll_key(media) is None:
+            return jsonify(ok=False, error="media"), 400
+        geom = label_render.media_layout(print_bridge.media_profile(None if media == "loaded" else media))
+        if geom is None:
+            return jsonify(ok=False, error="media unknown"), 404
+        media = geom["id"]
     spool, error, status = _spool_record(spool_id)
     if spool is None:
         return jsonify(ok=False, error=error), status
-    cfg = _label_layout()
-    for key in ("w", "l"):
+    cfg = _label_layout(media)
+    for key in ("w", "l") if geom is None else ():
         try:
             v = int(request.args.get(key, ""))
             if (10 <= v <= 120) if key == "w" else (10 <= v <= 200):
@@ -2022,9 +2051,13 @@ def own_label(spool_id: int, fmt: str):
         kept = cfg["twoup"]["spool"]
         direction = {"v": "stack", "h": "side"}.get(twoup, twoup if twoup in label_render.TWOUP_DIRS else kept["dir"])
         item = (spool, _spool_qr(spool_id))
-        img, _ = label_render.render_two_up([item, item], cfg, words, direction, kept["cut"])
+        if geom is not None and direction not in geom["twoup"]:
+            return jsonify(ok=False, error="twoup", allowed=geom["twoup"]), 400
+        img, _ = label_render.render_two_up([item, item], cfg, words, direction, kept["cut"], geom)
     else:
-        img = label_render.render(spool, _spool_qr(spool_id), cfg, words)
+        img = label_render.render(spool, _spool_qr(spool_id), cfg, words, geom)
+    if geom is not None:
+        img = label_render.crop(img, geom)
     if fmt == "png":
         import io
         buf = io.BytesIO()

@@ -166,3 +166,161 @@ class TestTwoUp:
         row = 400 // 8
         # The cut: dashes on rows 119 and 120 (a 1 bit is black), a row of them.
         assert sum(b.bit_count() for b in two.data[119 * row:120 * row]) > 200
+
+
+# ── Rolls of the print bridge ──
+def _prof(id_, kind, w, l, rot, builtin_dims=True):
+    """A profile as the bridge's GET /api/media lists it (v0.2.0)."""
+    pw = min(w * 8, 384) // 8 * 8
+    ph = l * 8 if l else None
+    lw, lh = (ph, pw) if rot in (90, 270) else (pw, ph)
+    p = {"id": id_, "kind": kind, "width_mm": w, "length_mm": l, "rotation": rot}
+    if builtin_dims:
+        p.update(printable_w_dots=pw, printable_h_dots=ph, layout_w_dots=lw, layout_h_dots=lh)
+    return p
+
+
+PROFILES = [_prof("typonos-50x30", "label", 50, 30, 0), _prof("dymo-99012", "label", 36, 89, 90),
+            _prof("dymo-99015", "label", 54, 70, 0), _prof("receipt-50", "continuous", 50, None, 0),
+            _prof("custom-40x20", "label", 40, 20, 0, builtin_dims=False), _prof("tiny-25x25", "label", 25, 25, 270)]
+# id: canvas W × H, the printed part (crop) and the margins, two on one.
+WANT = {
+    "typonos-50x30": ((400, 240), (8, 0, 384, 240), (16, 8, 16, 8), ["stack", "side"]),
+    "dymo-99012": ((712, 288), (0, 0, 712, 288), (8, 8, 8, 8), ["stack", "side"]),
+    "dymo-99015": ((432, 560), (24, 0, 384, 560), (32, 8, 32, 8), ["stack", "side"]),
+    "receipt-50": ((400, 240), (8, 0, 384, 240), (16, 8, 16, 8), ["stack", "side"]),
+    "custom-40x20": ((320, 160), (0, 0, 320, 160), (8, 8, 8, 8), ["side"]),
+    "tiny-25x25": ((200, 200), (0, 0, 200, 200), (8, 8, 8, 8), []),
+}
+
+
+class TestMediaLayout:
+    @pytest.mark.parametrize("p", PROFILES, ids=[p["id"] for p in PROFILES])
+    def test_sizes(self, p):
+        g = label_render.media_layout(p)
+        (W, H), crop, margins, twoup = WANT[p["id"]]
+        assert (g["W"], g["H"]) == (W, H) and g["crop"] == crop and g["margins"] == margins and g["twoup"] == twoup
+        # What is sent is the bridge's layout size.
+        if p.get("layout_w_dots"):
+            assert g["crop"][2] == p["layout_w_dots"]
+            assert g["crop"][3] == (p["layout_h_dots"] or label_render.FIXED_LENGTH_MM * 8)
+        assert g["continuous"] is (p["kind"] == "continuous")
+
+    @pytest.mark.parametrize("p", [None, {}, {"width_mm": "x"}, {"width_mm": 50, "kind": "label"},
+                                   {"width_mm": 500, "length_mm": 30}, {"width_mm": 50, "length_mm": 0}])
+    def test_not_a_profile(self, p):
+        assert label_render.media_layout(p) is None
+
+    def test_manual_is_as_before(self):
+        g = label_render.manual_layout(50, 30)
+        assert (g["W"], g["H"], g["crop"], g["margins"]) == (400, 240, (8, 0, 384, 240), (16, 8, 16, 8))
+
+    def test_font_scale(self):
+        assert label_render.font_scale(224) == 1 and label_render.font_scale(100) == 1
+        assert label_render.font_scale(272) == pytest.approx(272 / 224) and label_render.font_scale(5000) == 3
+
+    def test_page_computes_the_same(self, client):
+        """The page's mediaLayout/manualLayout (JS) against these, run in node."""
+        import json as _json
+        import re
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node not installed")
+        html = client.get("/").get_data(as_text=True)
+        m = re.search(r"// <media-layout>(.*?)// </media-layout>", html, re.DOTALL)
+        assert m, "the page's media layout block"
+        script = m.group(1) + "\nconst P = " + _json.dumps(PROFILES) + ";\n" + \
+            "console.log(JSON.stringify({m: P.map(mediaLayout), h: manualLayout(50, 30), x: manualLayout(30, 20)}));"
+        out = _json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        def py(g):
+            return dict(g, crop=list(g["crop"]), margins=list(g["margins"]))
+        assert out["m"] == [py(label_render.media_layout(p)) for p in PROFILES]
+        assert out["h"] == py(label_render.manual_layout(50, 30)) and out["x"] == py(label_render.manual_layout(30, 20))
+
+    @pytest.mark.parametrize("p", PROFILES[:4], ids=[p["id"] for p in PROFILES[:4]])
+    def test_render_on_a_roll(self, p):
+        g = label_render.media_layout(p)
+        img = label_render.render(SPOOL, "http://bb.lan/inventory?spool=40", _cfg(), WORDS, g)
+        assert img.size == (g["W"], g["H"])
+        part = label_render.crop(img, g)
+        assert part.size == g["crop"][2:] and _black(part, (0, 0, part.width, part.height))
+        # The edge the head does not reach stays white.
+        assert _black(img, (0, 0, g["margins"][0], g["H"])) == 0
+        two, shown = label_render.render_two_up([(SPOOL, None)] * 2, _cfg(), WORDS, g["twoup"][0], True, g)
+        assert two.size == img.size and shown[0]["lines"]
+
+    def test_a_tall_label_has_its_code_below(self):
+        g = label_render.media_layout(PROFILES[2])          # Dymo 99015, 54 × 70
+        img = label_render.render(SPOOL, "http://bb.lan/inventory?spool=40", _cfg(), WORDS, g)
+        W, H = img.size
+        # The code below the lines, across the middle: the bottom third black in the middle.
+        assert _black(img, (W // 2 - 20, H - H // 3, W // 2 + 20, H - 8)) > 0
+        # Larger lines than on the 50 × 30.
+        assert label_render.font_scale(H - 16 - 0) > 1
+
+    def test_lines_grow_with_room(self):
+        assert label_render._fit_rows([{"f": "brand", "size": "l", "inv": False}], 272, False)[1] == [int(28 * 272 / 224)]
+        assert label_render._fit_rows([{"f": "brand", "size": "l", "inv": False}], 224, False)[1] == [28]
+
+
+class TestRollLayouts:
+    def test_storage(self):
+        raw, _ = label_render.store_layout({}, None, {"qr": {"pos": "left", "size": "m"}, "w": 50, "l": 30})
+        raw, dymo = label_render.store_layout(raw, "dymo-99012", {"qr": {"pos": "off", "size": "s"}, "flow": "spread"})
+        assert dymo["qr"]["pos"] == "off"
+        # The 50 × 30 one (from before rolls, also under its id) is untouched.
+        for media in (None, "", "typonos-50x30"):
+            cfg, saved = label_render.stored_layout(raw, media)
+            assert cfg["qr"]["pos"] == "left" and saved
+        cfg, saved = label_render.stored_layout(raw, "dymo-99012")
+        assert saved and cfg["qr"]["pos"] == "off" and cfg["flow"] == "spread"
+        # A roll without its own starts from the one from before rolls.
+        cfg, saved = label_render.stored_layout(raw, "dymo-99015")
+        assert not saved and cfg["qr"]["pos"] == "left"
+        # Saving the 50 × 30 one keeps the rolls'.
+        raw, _ = label_render.store_layout(raw, None, {"qr": {"pos": "right", "size": "l"}})
+        assert label_render.stored_layout(raw, "dymo-99012")[0]["qr"]["pos"] == "off"
+        assert label_render.stored_layout(raw, None)[0]["qr"] == {"pos": "right", "size": "l"}
+
+    def test_keys(self):
+        assert label_render.roll_key(None) == "" and label_render.roll_key("typonos-50x30") == ""
+        assert label_render.roll_key("dymo-99012") == "dymo-99012"
+        assert label_render.roll_key("../x") is None and label_render.roll_key("A") is None
+
+    def test_at_most_so_many(self):
+        raw = {}
+        for i in range(label_render.MAX_ROLLS + 3):
+            raw, _ = label_render.store_layout(raw, f"r{i}", {})
+        assert len(raw["rolls"]) == label_render.MAX_ROLLS and f"r{label_render.MAX_ROLLS + 2}" in raw["rolls"]
+
+    def test_routes(self, client):
+        assert client.get("/api/label-layout?media=dymo-99012").get_json()["saved"] is False
+        client.post("/api/label-layout", json={"qr": {"pos": "left", "size": "l"}})
+        client.post("/api/label-layout?media=dymo-99012", json={"qr": {"pos": "off", "size": "s"},
+                                                                 "twoup": {"loc": {"on": True, "dir": "side"}}})
+        d = client.get("/api/label-layout?media=dymo-99012").get_json()
+        assert d["saved"] and d["media"] == "dymo-99012" and d["layout"]["qr"]["pos"] == "off"
+        assert d["layout"]["twoup"]["loc"]["on"] is True
+        legacy = client.get("/api/label-layout").get_json()
+        assert legacy["layout"]["qr"]["pos"] == "left" and legacy["layout"]["twoup"]["loc"]["on"] is False
+        assert client.get("/api/label-layout?media=typonos-50x30").get_json()["layout"]["qr"]["pos"] == "left"
+        assert client.get("/api/label-layout?media=../x").status_code == 400
+        assert client.post("/api/label-layout?media=Bad", json={}).status_code == 400
+
+    def test_bits_for_a_roll(self, client):
+        client.post("/api/label-layout?media=dymo-99012", json={"qr": {"pos": "off", "size": "s"}})
+        with patch("print_bridge.media_profile", return_value=PROFILES[1]) as mp, \
+             patch("requests.get", return_value=_resp(payload=SPOOL)):
+            r = client.get("/api/label/40.bits?media=dymo-99012")
+            r2 = client.get("/api/label/40.bits?media=loaded&twoup=side")
+        assert mp.call_args_list[0].args == ("dymo-99012",) and mp.call_args_list[1].args == (None,)
+        assert (r.headers["X-Width"], r.headers["X-Height"]) == ("712", "288") and len(r.data) == 89 * 288
+        assert r2.status_code == 200 and r2.headers["X-Width"] == "712"
+        with patch("print_bridge.media_profile", return_value=None):
+            assert client.get("/api/label/40.bits?media=dymo-99012").status_code == 404
+        with patch("print_bridge.media_profile", return_value=PROFILES[5]), \
+             patch("requests.get", return_value=_resp(payload=SPOOL)):
+            assert client.get("/api/label/40.bits?media=tiny-25x25&twoup=1").status_code == 400

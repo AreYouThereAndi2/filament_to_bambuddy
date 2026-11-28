@@ -1154,6 +1154,13 @@
             <div class="hint">{{ t('spool.nfc_write_hint') }}</div>
             <div id="newNfcHint" class="hint"></div>
           </div>
+          <!-- The roll loaded on the print bridge (from v0.2.0): the label is laid
+               out at its size; another one picked here is loaded on the bridge. -->
+          <div id="labelRollBox" class="hidden" style="margin-top:8px">
+            <label for="labelRoll" style="margin-top:0">{{ t('label.roll') }}</label>
+            <select id="labelRoll"></select>
+            <div id="labelRollInfo" class="hint"></div>
+          </div>
           <!-- Two on one: half size, twice on the roll's label, cut apart along a
                dashed line (small holders on a shelf edge). -->
           <div id="labelTwoUpBox" class="lay-two">
@@ -1188,15 +1195,17 @@
             <p>{{ t('nav.label_empty') }}</p>
           </div>
           <div id="labelHint" class="hint" role="status"></div>
+          <button id="labelRollReload" type="button" class="btn-secondary hidden" style="margin-top:8px">{{ t('bridge.reload_roll') }}</button>
         </div>
       </div>
     </section>
     <section class="card pane" id="labelSetup" role="tabpanel" aria-labelledby="labelSeg-layout" hidden>
       <h3 class="card-title">{{ t('label.settings') }}</h3>
-      <div class="row">
+      <div class="row" id="labelSizeRow">
         <div><label for="labelW" style="margin-top:0">{{ t('label.media_w') }}</label><input id="labelW" inputmode="numeric"></div>
         <div><label for="labelL" style="margin-top:0">{{ t('label.media_l') }}</label><input id="labelL" inputmode="numeric"></div>
       </div>
+      <div id="labelSizeFrom" class="hint hidden" style="margin-top:0"></div>
       <div id="labelOwnBox">
         <label>{{ t('label.layout') }}</label>
         <div class="hint" style="margin-top:0">{{ t('label.layout_hint') }}</div>
@@ -1206,6 +1215,7 @@
           <div><label for="labelQrPos">{{ t('label.qr_pos') }}</label><select id="labelQrPos"></select></div>
           <div><label for="labelQrSize">{{ t('label.qr_size') }}</label><select id="labelQrSize"></select></div>
         </div>
+        <div id="labelQrTall" class="hint hidden">{{ t('label.qr_tall') }}</div>
         <label for="labelFlow">{{ t('label.flow') }}</label><select id="labelFlow"></select>
         <button id="labelReset" type="button" class="btn-secondary" style="margin-top:14px">{{ t('label.reset') }}</button>
       </div>
@@ -1259,6 +1269,8 @@
         <div><button id="bridgeTest" type="button" class="btn-secondary">{{ t('bridge.test') }}</button></div>
       </div>
       <div id="bridgeHint" class="hint" role="status"></div>
+      <div id="bridgeRollInfo" class="hint hidden"></div>
+      <div class="hint">{{ t('bridge.keys_hint') }} <a id="bridgeOpen" class="hidden" href="#" target="_blank" rel="noopener">{{ t('bridge.open_page') }}</a></div>
     </section>
     <section class="card" aria-labelledby="moreLookTitle">
       <h3 id="moreLookTitle" class="card-title">{{ t('nav.sec_display') }}</h3>
@@ -4702,12 +4714,18 @@ if(!Array.isArray(labelCfg.layout)){
   labelCfg.qr = {pos: labelCfg.fields.includes('qr') ? 'right' : 'off', size: 'm'};
   labelCfg.flow = 'last_bottom';
 }
-// A line added in a later version shows up, switched off, before the number.
-for(const it of LABEL_LAYOUT_DEFAULT) if(!labelCfg.layout.some(x => x.f === it.f))
-  labelCfg.layout.splice(Math.max(0, labelCfg.layout.length - 1), 0, Object.assign({}, it, {on: false}));
-labelCfg.layout = labelCfg.layout.filter(x => LABEL_SIZE_DOTS[x.size] && LABEL_LAYOUT_DEFAULT.some(d => d.f === x.f));
-labelCfg.qr = Object.assign({pos: 'right', size: 'm'}, labelCfg.qr || {});
-if(!['top', 'spread', 'last_bottom'].includes(labelCfg.flow)) labelCfg.flow = 'last_bottom';
+// A layout (the one in use, or one kept for a roll) checked: a line added in
+// a later version shows up, switched off, before the number.
+function labelLayoutClean(c){
+  if(!Array.isArray(c.layout)) c.layout = labelLayoutDefault();
+  for(const it of LABEL_LAYOUT_DEFAULT) if(!c.layout.some(x => x && x.f === it.f))
+    c.layout.splice(Math.max(0, c.layout.length - 1), 0, Object.assign({}, it, {on: false}));
+  c.layout = c.layout.filter(x => x && LABEL_SIZE_DOTS[x.size] && LABEL_LAYOUT_DEFAULT.some(d => d.f === x.f));
+  c.qr = Object.assign({pos: 'right', size: 'm'}, c.qr && typeof c.qr === 'object' ? c.qr : {});
+  if(!['top', 'spread', 'last_bottom'].includes(c.flow)) c.flow = 'last_bottom';
+  return c;
+}
+labelLayoutClean(labelCfg);
 // Two on one ("2 auf 1"), for spool and for location labels, as label_render.py
 // keeps it: stacked or side by side, the cut line, an odd last one twice or
 // with its half empty. Missing (set up before) is off.
@@ -4723,12 +4741,86 @@ function labelTwoupClean(v){
   return out;
 }
 labelCfg.twoup = labelTwoupClean(labelCfg.twoup);
+// Kept per roll ("spool and location × roll"): the lines, the QR code, the
+// flow and two on one. labelCfg holds the roll's in use (labelCfg.roll, ''
+// for the TYPONOS 50 × 30 and a roll set by hand: the layout from before
+// rolls), labelCfg.rolls the others' ('_' the 50 × 30 one while another is in use).
+const LABEL_LEGACY_ROLL = 'typonos-50x30', LABEL_ROLL_FIELDS = ['layout', 'qr', 'flow', 'twoup'];
+if(typeof labelCfg.roll !== 'string') labelCfg.roll = '';
+if(!labelCfg.rolls || typeof labelCfg.rolls !== 'object') labelCfg.rolls = {};
+function labelRollKey(id){ return !id || id === LABEL_LEGACY_ROLL ? '' : String(id); }
+function labelRollPick(c){
+  const out = {};
+  for(const k of LABEL_ROLL_FIELDS) out[k] = JSON.parse(JSON.stringify(c[k]));
+  return out;
+}
+function labelRollClean(v){
+  const c = labelLayoutClean(JSON.parse(JSON.stringify({layout: v.layout, qr: v.qr, flow: v.flow})));
+  c.twoup = labelTwoupClean(v.twoup);
+  return c;
+}
 // A QR module at least 3 dots (0.375 mm): thinner ones smear on the head and
 // a phone no longer reads them. Each half keeps 4 dots more by the cut.
 const LABEL_MIN_QR_DOTS = 3, LABEL_CUT_PAD = 4;
 // The lines a half keeps when not all fit, the first ones longest.
 const LABEL_KEEP = ['material', 'brand', 'name', 'location', 'spool_id', 'hex', 'temps', 'weight', 'profile',
                     'material_number', 'added', 'note'];
+// ── Rolls ──
+// A bridge from v0.2.0 on knows roll profiles and which one is loaded; the
+// label is laid out at that roll's size, in reading orientation (the bridge
+// turns it), as label_render.media_layout does: W × H the whole label (its
+// margins on the roll), crop the part the head prints and what is sent.
+// Without one, the roll set by hand in mm, the middle 384 dots printed.
+const LABEL_TALL = 1.35, LABEL_BASE_ROOM = 224, LABEL_MAX_SCALE = 3;
+// <media-layout>
+const LABEL_FIXED_MM = 30, LABEL_MIN_HALF = 120, LABEL_MARGIN = 8, LABEL_HEAD = 384;
+function mediaLayout(p){
+  if(!p || typeof p !== 'object') return null;
+  const pos = v => Number.isInteger(v) && v > 0 ? v : null;
+  const width = Number(p.width_mm), cont = p.kind === 'continuous', length = Number(p.length_mm);
+  if(!(width >= 5 && width <= 120) || (!cont && !(length > 0))) return null;
+  const rot = !cont && (p.rotation === 90 || p.rotation === 270);
+  const across = Math.round(width * 8);
+  const printable = pos(p.printable_w_dots) || Math.floor(Math.min(across, LABEL_HEAD) / 8) * 8;
+  const along = cont ? LABEL_FIXED_MM * 8 : (pos(p.printable_h_dots) || Math.round(length * 8));
+  let cw = rot ? along : printable, ch = rot ? printable : along;
+  cw = pos(p.layout_w_dots) || cw;
+  if(!cont) ch = pos(p.layout_h_dots) || ch;
+  const W = rot ? cw : Math.max(cw, across), H = rot ? Math.max(ch, across) : ch;
+  const cx = Math.floor((W - cw) / 2), cy = Math.floor((H - ch) / 2), m = LABEL_MARGIN;
+  return {id: p.id, W, H, crop: [cx, cy, cw, ch], margins: [m + cx, m + cy, m + W - cw - cx, m + H - ch - cy],
+          continuous: cont, twoup: [['stack', Math.floor(ch / 2)], ['side', Math.floor(cw / 2)]].filter(x => x[1] >= LABEL_MIN_HALF).map(x => x[0])};
+}
+function manualLayout(w, l){
+  const W = w * 8, H = l * 8, dots = Math.floor(Math.min(W, LABEL_HEAD) / 8) * 8;
+  const mx = LABEL_MARGIN + Math.max(0, Math.ceil((W - LABEL_HEAD) / 2));
+  return {id: null, W, H, crop: [Math.floor((W - dots) / 2), 0, dots, H], margins: [mx, LABEL_MARGIN, mx, LABEL_MARGIN],
+          continuous: false, twoup: [['stack', Math.floor(H / 2)], ['side', Math.floor(dots / 2)]].filter(x => x[1] >= LABEL_MIN_HALF).map(x => x[0])};
+}
+// </media-layout>
+// The line sizes grow with the room a label has for them (1 on a 50 × 30).
+function labelFontScale(room){ return Math.max(1, Math.min(LABEL_MAX_SCALE, room / LABEL_BASE_ROOM)); }
+// The QR code's square: a share of the width beside the lines, or on a
+// label taller than wide one below them, at most half the height.
+function labelQrBox(size, iw, ih, half, tall){
+  if(tall){
+    const share = {s: 0.45, m: 0.6, l: 0.75}[size] || 0.6;
+    return Math.min(Math.floor(iw * (half ? Math.max(share, 0.8) : share)), Math.floor(ih * (half ? 0.55 : 0.5)));
+  }
+  const share = {s: 0.3, m: 0.42, l: 0.55}[size] || 0.42;
+  return Math.min(ih, Math.floor(iw * (half ? Math.max(share, 0.6) : share)));
+}
+// The bridge's rolls ({loaded, media: [profile …]}) when it has them, and the loaded one.
+let bridgeMedia = null, labelMedia = (() => {
+  // The roll last loaded, until the bridge answers: the layout in use is its.
+  const p = lsGet('f2b.roll', null);
+  return p && mediaLayout(p) && labelRollKey(p.id) === labelCfg.roll ? p : null;
+})();
+function labelGeom(){ return (labelMedia && mediaLayout(labelMedia)) || manualLayout(labelCfg.w, labelCfg.l); }
+function labelRegion(geom){
+  const [ml, mt, mr, mb] = geom.margins;
+  return {x: 0, y: 0, w: geom.W, h: geom.H, ml, mt, mr, mb};
+}
 let labelLast = null, labelDemoSeq = 0;   // the spool previewed last, for the layout editor
 let labelJob = null;      // the previewed label as the printer takes it
 let labelPng = null;      // Bambuddy's image, for sharing
@@ -4793,11 +4885,15 @@ let labelLocs = null;     // [{loc: name}] while storage location labels are sho
 
 // To the labels, the print part showing.
 function labelGo(){ labelSeg.set('labelCard'); showTab('labels'); if(bridge.configured) bridgeRefresh(); }
-function labelHint(msg, err){ $('labelHint').textContent = msg||''; $('labelHint').classList.toggle('err', !!err); }
+function labelHint(msg, err){
+  $('labelHint').textContent = msg||''; $('labelHint').classList.toggle('err', !!err);
+  $('labelRollReload').classList.add('hidden');
+}
 // The layout is also kept on the server: the scale prints the same label.
 let labelSyncTimer = null;
 function labelSyncUp(){
-  fetch('/api/label-layout', {method: 'POST', headers: {'Content-Type': 'application/json'},
+  fetch('/api/label-layout' + (labelCfg.roll ? '?media=' + encodeURIComponent(labelCfg.roll) : ''),
+        {method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({layout: labelCfg.layout, qr: labelCfg.qr, flow: labelCfg.flow, w: labelCfg.w, l: labelCfg.l,
                           twoup: labelCfg.twoup})})
     .catch(() => {});
@@ -4806,6 +4902,98 @@ function labelSave(){
   lsSet('f2b.label', labelCfg);
   clearTimeout(labelSyncTimer);
   labelSyncTimer = setTimeout(labelSyncUp, 800);
+}
+// Another roll loaded: its own layout in use, the one before kept for its
+// roll. A roll without one yet starts from the layout in use (the lines
+// chosen), or the one kept on the server for it.
+function labelRollUse(id){
+  const key = labelRollKey(id), cur = labelCfg.roll || '';
+  if(key === cur) return false;
+  // An edit not yet handed to the server goes there for the roll it was made for.
+  clearTimeout(labelSyncTimer); labelSyncUp();
+  labelCfg.rolls[cur || '_'] = labelRollPick(labelCfg);
+  const next = labelCfg.rolls[key || '_'];
+  if(next) Object.assign(labelCfg, labelRollClean(next));
+  delete labelCfg.rolls[key || '_'];
+  labelCfg.roll = key;
+  lsSet('f2b.label', labelCfg);
+  if(!next) fetch('/api/label-layout' + (key ? '?media=' + encodeURIComponent(key) : '')).then(r => r.json()).then(d => {
+    if(!d || !d.ok || !d.saved || labelCfg.roll !== key) return;
+    Object.assign(labelCfg, labelRollClean(d.layout));
+    lsSet('f2b.label', labelCfg);
+    labelLayoutControls(); labelDemoDraw(); labelRefresh();
+  }).catch(() => {});
+  labelLayoutControls();
+  return true;
+}
+// The editor's controls showing the layout in use.
+function labelLayoutControls(){
+  $('labelQrPos').value = labelCfg.qr.pos; $('labelQrSize').value = labelCfg.qr.size; $('labelFlow').value = labelCfg.flow;
+  labelLayoutDraw(); labelTwoUpSync(); labelSizeShow();
+}
+// The roll the bridge has loaded (its profile), or null: the size set by hand.
+function labelMediaSet(p){
+  const was = JSON.stringify(labelGeom());
+  labelMedia = p && mediaLayout(p) ? p : null;
+  lsSet('f2b.roll', labelMedia);
+  const switched = labelRollUse(labelMedia ? labelMedia.id : null);
+  labelRollShow();
+  if(switched || JSON.stringify(labelGeom()) !== was){
+    labelJob = null; labelLayoutControls(); labelDemoDraw(); labelRefresh();
+  }
+}
+function labelMediaSize(p){
+  const g = mediaLayout(p);
+  if(!g) return '';
+  const mm = v => { const n = Math.round(v / 8 * 10) / 10; try{ return n.toLocaleString(I18N_LANG); }catch(e){ return String(n); } };
+  return g.continuous ? t('label.roll_cont_size', {w: mm(g.crop[2]), l: LABEL_FIXED_MM})
+                      : t('label.roll_size', {w: mm(g.crop[2]), l: mm(g.crop[3])});
+}
+function labelMediaName(id){
+  const m = bridgeMedia && (bridgeMedia.media || []).find(x => x && x.id === id);
+  return m ? m.name || m.id : id;
+}
+// The roll picker in the label card: the bridge's rolls, the loaded one chosen.
+function labelRollShow(){
+  const box = $('labelRollBox'), sel = $('labelRoll');
+  const list = bridgeMedia && Array.isArray(bridgeMedia.media) ? bridgeMedia.media.filter(m => m && m.id) : [];
+  box.classList.toggle('hidden', !list.length);
+  if(!list.length) return;
+  sel.innerHTML = '';
+  for(const m of list){
+    const o = document.createElement('option'); o.value = m.id;
+    const dims = m.kind === 'continuous' ? t('label.roll_cont', {w: m.width_mm}) : (m.width_mm + ' × ' + m.length_mm + ' mm');
+    o.textContent = (m.name || m.id) + (String(m.name || '').includes(String(m.width_mm)) ? '' : ' · ' + dims);
+    sel.appendChild(o);
+  }
+  sel.value = bridgeMedia.loaded;
+  $('labelRollInfo').textContent = labelMedia ? labelMediaSize(labelMedia)
+    + (mediaLayout(labelMedia).continuous ? ' ' + t('label.roll_cont_hint', {l: LABEL_FIXED_MM}) : '') : '';
+}
+async function labelRollPicked(){
+  const id = $('labelRoll').value;
+  if(!bridgeMedia || id === bridgeMedia.loaded) return;
+  $('labelRoll').disabled = true;
+  const res = await bridgeCall('/api/print/media/loaded', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                          body: JSON.stringify({id})});
+  $('labelRoll').disabled = false;
+  if(!res.ok){
+    $('labelRoll').value = bridgeMedia.loaded;
+    labelHint(t('bridge.roll_failed', {error: res.d && res.d.error === 'scope' ? t('bridge.err_scope_admin') : res.error}), true);
+    return;
+  }
+  bridgeMedia.loaded = (res.d && res.d.loaded) || id;
+  labelMediaSet(bridgeMedia.media.find(m => m.id === bridgeMedia.loaded) || null);
+  labelHint(t('label.roll_now', {name: labelMediaName(bridgeMedia.loaded)}));
+  bridgeRefresh();
+}
+// The size in the layout settings: the loaded roll's, or the one set by hand.
+function labelSizeShow(){
+  const geom = labelGeom(), b = labelRegion(geom);
+  $('labelSizeRow').classList.toggle('hidden', !!labelMedia);
+  $('labelSizeFrom').classList.toggle('hidden', !labelMedia);
+  if(labelMedia) $('labelSizeFrom').textContent = t('label.size_from_roll', {name: labelMedia.name || labelMedia.id, size: labelMediaSize(labelMedia)});
+  $('labelQrTall').classList.toggle('hidden', !(b.h - b.mt - b.mb > (b.w - b.ml - b.mr) * LABEL_TALL));
 }
 
 (function labelInit(){
@@ -4830,10 +5018,11 @@ function labelSave(){
   $('labelTpl').onchange = () => { labelCfg.template = $('labelTpl').value; labelSave(); labelTplShow(); labelRefresh(); };
   labelLayoutInit();
   labelTplShow();
+  labelSizeShow();
   // A phone that never arranged a label takes the one kept on the server;
   // one that did hands it there once, for the scale.
   const hadOwn = lsGet('f2b.label', null) !== null;
-  fetch('/api/label-layout').then(r => r.json()).then(d => {
+  fetch('/api/label-layout' + (labelCfg.roll ? '?media=' + encodeURIComponent(labelCfg.roll) : '')).then(r => r.json()).then(d => {
     if(!d || !d.ok) return;
     if(d.saved && !hadOwn){
       Object.assign(labelCfg, {layout: d.layout.layout, qr: d.layout.qr, flow: d.layout.flow, w: d.layout.w, l: d.layout.l,
@@ -4850,12 +5039,13 @@ function labelSave(){
     if(w >= 10 && w <= 120) labelCfg.w = w;
     if(l >= 10 && l <= 200) labelCfg.l = l;
     $('labelW').value = labelCfg.w; $('labelL').value = labelCfg.l;
-    labelSave(); labelDemoDraw(); labelRefresh();
+    labelSave(); labelTwoUpSync(); labelSizeShow(); labelDemoDraw(); labelRefresh();
   };
   $('labelSpool').oninput = () => { labelLocs = null; labelJob = null; $('labelBox').classList.add('hidden'); labelHint(''); labelTwoUpSync(); };
   $('labelSpool').onkeydown = (e) => { if(e.key === 'Enter'){ e.preventDefault(); labelPreview(); } };
   $('labelPreviewBtn').onclick = () => labelPreview();
   $('labelPrintBtn').onclick = () => labelPrint();
+  $('labelRoll').onchange = () => labelRollPicked();
   $('labelShareBtn').onclick = () => labelShare();
   // Shown with Web Bluetooth or a print bridge (bridgeShow).
   if(!navigator.bluetooth) $('labelPrintWrap').classList.add('hidden');
@@ -4868,11 +5058,17 @@ function labelRefresh(){ if(!$('labelBox').classList.contains('hidden')) labelPr
 // locations or spools (spools only in the own layout: BamBuddy's templates
 // come as images of their own size).
 function labelTwoUpKind(){ return labelLocs ? 'loc' : 'spool'; }
-function labelTwoUpUsable(kind){ return kind === 'loc' || labelCfg.template === LABEL_OWN; }
+// Only while each half is still 15 mm: a direction that leaves less is not offered.
+function labelTwoUpUsable(kind){ return labelGeom().twoup.length > 0 && (kind === 'loc' || labelCfg.template === LABEL_OWN); }
+function labelTwoUpDir(kind, geom = labelGeom()){
+  const dir = labelCfg.twoup[kind].dir;
+  return geom.twoup.includes(dir) ? dir : (geom.twoup[0] || dir);
+}
 function labelTwoUpSync(){
-  const kind = labelTwoUpKind(), tu = labelCfg.twoup[kind], usable = labelTwoUpUsable(kind);
+  const kind = labelTwoUpKind(), tu = labelCfg.twoup[kind], usable = labelTwoUpUsable(kind), geom = labelGeom();
   $('labelTwoUpBox').classList.toggle('hidden', !usable);
-  $('labelTwoUp').checked = tu.on; $('labelTwoUpDir').value = tu.dir; $('labelTwoUpDir').disabled = !tu.on;
+  for(const o of $('labelTwoUpDir').options) o.disabled = !geom.twoup.includes(o.value);
+  $('labelTwoUp').checked = tu.on; $('labelTwoUpDir').value = labelTwoUpDir(kind, geom); $('labelTwoUpDir').disabled = !tu.on;
   $('labelTwoUpCut').checked = tu.cut; $('labelTwoUpOdd').value = tu.odd;
   $('labelTwoUpMore').classList.toggle('hidden', !usable || !tu.on);
   $('labelTwoUpFor').textContent = t(kind === 'loc' ? 'label.twoup_for_loc' : 'label.twoup_for_spool');
@@ -5004,8 +5200,8 @@ async function labelPreview(){
     $('labelBox').classList.remove('hidden');
     $('labelPrintBtn').disabled = !labelJob.fits;
     if(!labelJob.fits){
-      const [w, h] = LABEL_SIZES[labelCfg.template];
-      labelHint(t('label.too_big', {tpl: w + ' × ' + h, w: labelCfg.w, l: labelCfg.l}), true);
+      const [w, h] = LABEL_SIZES[labelCfg.template], geom = labelGeom();
+      labelHint(t('label.too_big', {tpl: w + ' × ' + h, w: geom.W / 8, l: geom.H / 8}), true);
     }else if(two){
       labelHint((ids.length === 1 && tu.odd === 'twice' ? t('label.twoup_single') : t('label.twoup_batch', {n: ids.length, k: items.length}))
                 + (b.noQr ? ' ' + t('label.twoup_noqr') : ''));
@@ -5078,19 +5274,15 @@ function labelText(sp, f){
   }
   return '';
 }
-// The margins a label keeps: wider at the sides where the roll is wider
-// than the head, which loses its edges.
-function labelMargins(cfg){
-  const W = cfg.w * DOTS_PER_MM, M = 8;
-  return {M, MX: M + Math.max(0, Math.ceil((W - TSPL_HEAD_DOTS) / 2))};
-}
-async function labelDrawOwn(sp, qrUrl, cfg = labelCfg){
+// The margins a label keeps (labelGeom): wider at the sides where the roll
+// is wider than the head, which loses its edges.
+async function labelDrawOwn(sp, qrUrl, cfg = labelCfg, geom = labelGeom()){
   await labelFonts();
-  const W = cfg.w * DOTS_PER_MM, H = cfg.l * DOTS_PER_MM, {M, MX} = labelMargins(cfg);
+  const W = geom.W, H = geom.H;
   const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const g = cv.getContext('2d');
   g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); g.fillStyle = '#000'; g.textBaseline = 'top';
-  await labelDrawOwnInto(g, sp, qrUrl, cfg, {x: 0, y: 0, w: W, h: H, ml: MX, mt: M, mr: MX, mb: M}, false);
+  await labelDrawOwnInto(g, sp, qrUrl, cfg, labelRegion(geom), false);
   return cv;
 }
 // One spool's label into the region b ({x, y, w, h} and the margins ml, mt,
@@ -5100,35 +5292,39 @@ async function labelDrawOwn(sp, qrUrl, cfg = labelCfg){
 // least needed when even the smallest size does not fit.
 async function labelDrawOwnInto(g, sp, qrUrl, cfg, b, half){
   const GAP = 6, W = b.w, H = b.h, iw = W - b.ml - b.mr, ih = H - b.mt - b.mb;
-  // The QR code: whole dots per module, 3 at least, a 2 module quiet zone.
+  const tall = ih > iw * LABEL_TALL;
+  // The QR code: whole dots per module, 3 at least, a 2 module quiet zone;
+  // beside the lines, on a tall label below them (above for "left").
   let qrW = 0;
   const qrLeft = cfg.qr.pos === 'left';
   if(cfg.qr.pos !== 'off' && qrUrl){
     try{
       if(!window.qrcode) await loadScript(QR_LIB);
       const q = qrcode(0, half ? 'L' : 'M'); q.addData(qrUrl); q.make();
-      const share = {s: 0.3, m: 0.42, l: 0.55}[cfg.qr.size] || 0.42, n = q.getModuleCount();
-      const px = half ? labelQrModule(n, Math.min(ih, Math.floor(iw * Math.max(share, 0.6))))
-                      : Math.max(LABEL_MIN_QR_DOTS, Math.floor(Math.min(ih, Math.floor(iw * share)) / (n + 4)));
+      const n = q.getModuleCount(), box = labelQrBox(cfg.qr.size, iw, ih, half, tall);
+      const px = half ? labelQrModule(n, box) : Math.max(LABEL_MIN_QR_DOTS, Math.floor(box / (n + 4)));
       if(px){
         qrW = (n + 4) * px;
-        const x0 = b.x + (qrLeft ? b.ml : W - b.mr - qrW), y0 = b.y + b.mt + Math.floor((ih - qrW) / 2);
+        const x0 = tall ? b.x + b.ml + Math.floor((iw - qrW) / 2) : b.x + (qrLeft ? b.ml : W - b.mr - qrW);
+        const y0 = tall ? b.y + (qrLeft ? b.mt : H - b.mb - qrW) : b.y + b.mt + Math.floor((ih - qrW) / 2);
         g.fillStyle = '#fff'; g.fillRect(x0, y0, qrW, qrW); g.fillStyle = '#000';
         for(let r = 0; r < n; r++) for(let c = 0; c < n; c++)
           if(q.isDark(r, c)) g.fillRect(x0 + (c + 2)*px, y0 + (r + 2)*px, px, px);
       }
     }catch(e){ qrW = 0; }
   }
-  const TX = b.x + b.ml + (qrLeft && qrW ? qrW + GAP : 0);
-  const TW = iw - (qrW ? qrW + GAP : 0);
+  const beside = qrW && !tall ? qrW + GAP : 0, above = qrW && tall ? qrW + GAP : 0;
+  const TX = b.x + b.ml + (qrLeft ? beside : 0);
+  const TW = iw - beside;
   let rows = cfg.layout.filter(it => it.on).map(it => Object.assign({text: labelText(sp, it.f)}, it)).filter(r => r.text);
-  // Each line in its size; when they do not fit the height, all smaller
-  // alike, down to 12 dots; in a half then the least needed lines go.
-  const pad = r => r.inv ? 8 : 3, room = ih;
+  // Each line in its size (larger with more room); when they do not fit the
+  // height, all smaller alike, down to 12 dots; in a half then the least
+  // needed lines go.
+  const pad = r => r.inv ? 8 : 3, room = ih - above, scale = labelFontScale(room);
   const rank = r => { const i = LABEL_KEEP.indexOf(r.f); return i < 0 ? LABEL_KEEP.length : i; };
   let sizes;
   for(;;){
-    sizes = rows.map(r => LABEL_SIZE_DOTS[r.size]);
+    sizes = rows.map(r => Math.floor(LABEL_SIZE_DOTS[r.size] * scale));
     const need = sizes.reduce((a, z, i) => a + z + pad(rows[i]), 0);
     if(need > room) sizes = sizes.map(z => Math.max(12, Math.floor(z * room / need)));
     if(!half || rows.length <= 1 || sizes.reduce((a, z, i) => a + z + pad(rows[i]), 0) <= room) break;
@@ -5137,8 +5333,8 @@ async function labelDrawOwnInto(g, sp, qrUrl, cfg, b, half){
   }
   const heights = sizes.map((z, i) => z + pad(rows[i]));
   const total = heights.reduce((a, h) => a + h, 0), spare = Math.max(0, room - total);
-  const bottom = b.y + H - b.mb, kept = [];
-  let y = b.y + b.mt;
+  const top = b.y + b.mt + (qrLeft ? above : 0), bottom = top + room, kept = [];
+  let y = top;
   rows.forEach((r, i) => {
     if(cfg.flow === 'last_bottom' && i === rows.length - 1 && rows.length > 1) y = Math.max(y, bottom - heights[i]);
     if(y + sizes[i] > bottom + 1) return;
@@ -5158,19 +5354,19 @@ async function labelDrawOwnInto(g, sp, qrUrl, cfg, b, half){
 // The roll's label split in the middle: stacked (cut across) or side by
 // side (cut down), each half a whole small label with its margin, and more
 // of it by the cut; a dashed line two dots thick marks the cut.
-function labelHalves(cfg, dir){
-  const W = cfg.w * DOTS_PER_MM, H = cfg.l * DOTS_PER_MM, {M, MX} = labelMargins(cfg), C = M + LABEL_CUT_PAD;
+function labelHalves(geom, dir){
+  const W = geom.W, H = geom.H, [ml, mt, mr, mb] = geom.margins, C = LABEL_MARGIN + LABEL_CUT_PAD;
   if(dir === 'stack'){
     const top = Math.floor(H / 2);
-    return [{x: 0, y: 0, w: W, h: top, ml: MX, mt: M, mr: MX, mb: C},
-            {x: 0, y: top, w: W, h: H - top, ml: MX, mt: C, mr: MX, mb: M}];
+    return [{x: 0, y: 0, w: W, h: top, ml, mt, mr, mb: C},
+            {x: 0, y: top, w: W, h: H - top, ml, mt: C, mr, mb}];
   }
   const left = Math.floor(W / 2);
-  return [{x: 0, y: 0, w: left, h: H, ml: MX, mt: M, mr: C, mb: M},
-          {x: left, y: 0, w: W - left, h: H, ml: C, mt: M, mr: MX, mb: M}];
+  return [{x: 0, y: 0, w: left, h: H, ml, mt, mr: C, mb},
+          {x: left, y: 0, w: W - left, h: H, ml: C, mt, mr, mb}];
 }
-function labelCut(g, cfg, dir){
-  const W = cfg.w * DOTS_PER_MM, H = cfg.l * DOTS_PER_MM;
+function labelCut(g, geom, dir){
+  const W = geom.W, H = geom.H;
   g.fillStyle = '#000';
   if(dir === 'stack'){ const y = Math.floor(H / 2) - 1; for(let x = 0; x < W; x += 14) g.fillRect(x, y, Math.min(8, W - x), 2); }
   else{ const x = Math.floor(W / 2) - 1; for(let y = 0; y < H; y += 14) g.fillRect(x, y, 2, Math.min(8, H - y)); }
@@ -5179,13 +5375,13 @@ function labelCut(g, cfg, dir){
 function labelQrModule(n, box){ const px = n > 0 ? Math.floor(box / (n + 4)) : 0; return px >= LABEL_MIN_QR_DOTS ? px : 0; }
 // A pair on one roll label: [{sp, qr}] for spools or [{loc}] for places,
 // null for an empty half. {cv, noQr}: noQr when a half lost its QR code.
-async function labelTwoUpDraw(kind, pair, cfg = labelCfg){
+async function labelTwoUpDraw(kind, pair, cfg = labelCfg, geom = labelGeom()){
   await labelFonts();
-  const tu = cfg.twoup[kind], W = cfg.w * DOTS_PER_MM, H = cfg.l * DOTS_PER_MM;
+  const tu = cfg.twoup[kind], W = geom.W, H = geom.H, dir = labelTwoUpDir(kind, geom);
   const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const g = cv.getContext('2d');
   g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); g.fillStyle = '#000'; g.textBaseline = 'top';
-  const halves = labelHalves(cfg, tu.dir);
+  const halves = labelHalves(geom, dir);
   let noQr = false;
   for(let i = 0; i < 2; i++){
     const it = pair[i];
@@ -5195,7 +5391,7 @@ async function labelTwoUpDraw(kind, pair, cfg = labelCfg){
     if(!info.qr && (kind === 'loc' || (cfg.qr.pos !== 'off' && it.qr))) noQr = true;
     g.fillStyle = '#000';
   }
-  if(tu.cut) labelCut(g, cfg, tu.dir);
+  if(tu.cut) labelCut(g, geom, dir);
   return {cv, noQr};
 }
 
@@ -5212,13 +5408,13 @@ function labelForLocations(names){
   labelGo();
   labelPreview();
 }
-async function locLabelDraw(name, cfg = labelCfg){
+async function locLabelDraw(name, cfg = labelCfg, geom = labelGeom()){
   await labelFonts();
-  const W = cfg.w * DOTS_PER_MM, H = cfg.l * DOTS_PER_MM, {M, MX} = labelMargins(cfg);
+  const W = geom.W, H = geom.H;
   const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const g = cv.getContext('2d');
   g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); g.fillStyle = '#000'; g.textBaseline = 'top';
-  await locLabelDrawInto(g, name, cfg, {x: 0, y: 0, w: W, h: H, ml: MX, mt: M, mr: MX, mb: M}, false);
+  await locLabelDrawInto(g, name, cfg, labelRegion(geom), false);
   return cv;
 }
 // A place's label into the region b: {qr: drawn}. A half has no room for
@@ -5226,6 +5422,8 @@ async function locLabelDraw(name, cfg = labelCfg){
 // than the head prints readably.
 async function locLabelDrawInto(g, name, cfg, b, half){
   const GAP = 10, W = b.w, H = b.h, iw = W - b.ml - b.mr, ih = H - b.mt - b.mb;
+  // Taller than wide (a Dymo 99015, a half side by side): the code below the name.
+  const tall = ih > iw * LABEL_TALL;
   let qrW = 0;
   const qrLeft = cfg.qr.pos === 'left';
   try{
@@ -5233,25 +5431,29 @@ async function locLabelDrawInto(g, name, cfg, b, half){
     const q = qrcode(0, half ? 'L' : 'M');
     // As UTF-8 bytes: "Küche" scans as "Küche".
     q.addData(String.fromCharCode(...new TextEncoder().encode(name)), 'Byte'); q.make();
-    const n = q.getModuleCount(), box = Math.min(ih, Math.floor(iw * (half ? 0.6 : 0.45)));
+    const n = q.getModuleCount();
+    const box = tall ? Math.min(Math.floor(iw * (half ? 0.9 : 0.8)), Math.floor(ih * (half ? 0.55 : 0.5)))
+                     : Math.min(ih, Math.floor(iw * (half ? 0.6 : 0.45)));
     const px = half ? labelQrModule(n, box) : Math.max(LABEL_MIN_QR_DOTS, Math.floor(box / (n + 4)));
     if(px){
       qrW = (n + 4) * px;
-      const x0 = b.x + (qrLeft ? b.ml : W - b.mr - qrW), y0 = b.y + b.mt + Math.floor((ih - qrW) / 2);
+      const x0 = tall ? b.x + b.ml + Math.floor((iw - qrW) / 2) : b.x + (qrLeft ? b.ml : W - b.mr - qrW);
+      const y0 = tall ? b.y + H - b.mb - qrW : b.y + b.mt + Math.floor((ih - qrW) / 2);
       for(let r = 0; r < n; r++) for(let c = 0; c < n; c++)
         if(q.isDark(r, c)) g.fillRect(x0 + (c + 2)*px, y0 + (r + 2)*px, px, px);
     }
   }catch(e){ qrW = 0; }
-  const TX = b.x + b.ml + (qrLeft && qrW ? qrW + GAP : 0), TW = iw - (qrW ? qrW + GAP : 0);
-  const cap = half ? 0 : Math.max(12, Math.round(H * 0.09));
+  const beside = qrW && !tall ? qrW + GAP : 0, below = qrW && tall ? qrW + GAP : 0;
+  const TX = b.x + b.ml + (qrLeft ? beside : 0), TW = iw - beside;
+  const cap = half ? 0 : Math.max(12, Math.min(30, Math.round(H * 0.09)));
   if(cap){
     g.font = '600 ' + cap + 'px ' + LABEL_FONT;
     g.fillText(labelFit(g, t('form.storage_location'), TW), TX, b.y + b.mt);
   }
   // The largest size the name fits at, on one line or split in two at a space.
-  const room = ih - (cap ? cap + 6 : 0), words = name.split(/\s+/);
+  const room = ih - below - (cap ? cap + 6 : 0), words = name.split(/\s+/);
   let best = {size: 0, lines: [name]};
-  for(let size = Math.min(room, 120); size >= 14 && !best.size; size -= 2){
+  for(let size = Math.min(room, Math.max(120, Math.round(room * 0.6))); size >= 14 && !best.size; size -= 2){
     g.font = '700 ' + size + 'px ' + LABEL_FONT;
     if(g.measureText(name).width <= TW){ best = {size, lines: [name]}; break; }
     if(size * 2.1 <= room) for(let i = 1; i < words.length; i++){
@@ -5361,10 +5563,12 @@ function labelImage(blob){
 }
 
 // The label in the middle of the roll, in black and white dots, drawn into
-// the preview; and the rows the head prints, a 0 bit for a black dot as
-// TSPL's BITMAP wants them.
+// the preview; and what the printer takes: for a bridge with rolls the
+// part the head prints as rows of bits, a 1 bit black (bmp: {w, h, bits},
+// to /api/print/bitmap); else the TSPL job, a 0 bit for a black dot as
+// TSPL's BITMAP wants them (Web Bluetooth, an older bridge).
 function labelRaster(img, id, out){
-  const W = labelCfg.w * DOTS_PER_MM, H = labelCfg.l * DOTS_PER_MM;
+  const geom = labelGeom(), W = geom.W, H = geom.H;
   const cv = out || $('labelCanvas'); cv.width = W; cv.height = H;
   const g = cv.getContext('2d', {willReadFrequently:true});
   g.imageSmoothingEnabled = false;
@@ -5379,6 +5583,9 @@ function labelRaster(img, id, out){
     d[i] = d[i+1] = d[i+2] = v; d[i+3] = 255;
   }
   g.putImageData(px, 0, 0);
+  const bmp = labelBits(d, W, geom.crop);
+  // A roll of the bridge: only the image; the bridge builds the job for it.
+  if(geom.id) return {id, fits, job: null, bmp, media: geom.id};
   const dots = Math.min(W, TSPL_HEAD_DOTS) & ~7, row = dots/8, skip = Math.floor((W - dots)/2);
   const bits = new Uint8Array(row * H).fill(0xFF);
   for(let y = 0; y < H; y++)
@@ -5392,7 +5599,16 @@ function labelRaster(img, id, out){
   const tail = enc.encode('\r\nPRINT 1\r\n');
   const job = new Uint8Array(head.length + bits.length + tail.length);
   job.set(head, 0); job.set(bits, head.length); job.set(tail, head.length + bits.length);
-  return {id, fits, job};
+  return {id, fits, job, bmp, media: null};
+}
+// The part [x, y, w, h] of a W wide black-and-white image (RGBA data) as
+// rows of bits, most significant first, a 1 bit black, each row whole bytes.
+function labelBits(d, W, crop){
+  const [x0, y0, w, h] = crop, row = (w + 7) >> 3, bits = new Uint8Array(row * h);
+  for(let y = 0; y < h; y++)
+    for(let x = 0; x < w; x++)
+      if(d[((y0 + y)*W + x0 + x)*4] === 0) bits[y*row + (x>>3)] |= 0x80 >> (x & 7);
+  return {w, h, bits};
 }
 
 // Each label of the batch in turn as the printer's job: the previewed one
@@ -5408,7 +5624,7 @@ async function labelEachJob(ids, send){
       if(b.error || !b.raster.fits){ skipped.push(labelItemName(ids[i])); continue; }
       r = b.raster;
     }
-    await send(r.job, i);
+    await send(r, i);
     printed++;
   }
   return {printed, skipped};
@@ -5441,7 +5657,9 @@ async function labelPrint(){
     await printerListen(ch);
     labelPrinter = device;
     const write = ch.writeValueWithoutResponse ? b => ch.writeValueWithoutResponse(b) : b => ch.writeValue(b);
-    const {printed, skipped} = await labelEachJob(ids, async (job, i) => {
+    const {printed, skipped} = await labelEachJob(ids, async (r, i) => {
+      const job = r.job;
+      if(!job) throw new Error(t('bridge.err_roll_bt'));
       let n = 0, shown = -1;
       for(let pos = 0; pos < job.length; pos += BT_CHUNK, n++){
         await write(job.subarray(pos, pos + BT_CHUNK));
@@ -5480,11 +5698,17 @@ async function labelPrint(){
 // An ESP32 on the LAN takes the job over HTTP and sends it to the PM240
 // over classic Bluetooth (SPP), which no browser has. The page is https
 // and the bridge plain http, so the job goes through this server
-// (/api/print/raw), one request per label, the same TSPL bytes.
+// (/api/print/raw), one request per label, the same TSPL bytes. A bridge
+// from v0.2.0 on (its status says "api") knows rolls: the label goes as an
+// image of the loaded roll's size (/api/print/bitmap?media=…), the bridge
+// turns it and builds the job; one that was told another roll refuses (409).
 const BRIDGE_HOLD_MS = 1500, BRIDGE_BUSY_TRIES = 4;
 const BRIDGE_ERRORS = {'busy': 'busy', 'no printer': 'no_printer', 'connect failed': 'connect', 'write failed': 'write',
   'api key': 'api_key', 'unreachable': 'unreachable', 'not configured': 'not_configured', 'too large': 'too_large',
-  'empty': 'empty', 'bad answer': 'bad_answer', 'url': 'url', 'key': 'key'};
+  'empty': 'empty', 'bad answer': 'bad_answer', 'url': 'url', 'key': 'key', 'scope': 'scope',
+  'bridge too old': 'too_old', 'does not fit': 'not_fit', 'size': 'size', 'media': 'media', 'copies': 'copies',
+  'media mismatch': 'mismatch_short'};
+function bridgeHasRolls(){ return !!(bridge.configured && bridge.api); }
 function bridgeErrText(d, status){
   const e = d && d.error;
   if(e && BRIDGE_ERRORS[e]) return t('bridge.err_' + BRIDGE_ERRORS[e]);
@@ -5503,29 +5727,53 @@ async function bridgeCall(url, opts){
 }
 // One job: a bridge still printing the one before answers "busy", then
 // it is asked again a little later.
-async function bridgeSend(job){
+async function bridgeSend(r){
   for(let k = 0; ; k++){
-    const res = await bridgeCall('/api/print/raw', {method: 'POST', headers: {'Content-Type': 'application/octet-stream'}, body: job});
-    if(res.ok || res.status !== 409 || k >= BRIDGE_BUSY_TRIES - 1) return res;
+    const res = r.media && r.bmp
+      ? await bridgeCall('/api/print/bitmap?media=' + encodeURIComponent(r.media) + '&copies=1',
+                         {method: 'POST', body: r.bmp.bits, headers: {'Content-Type': 'application/octet-stream',
+                          'X-Width': String(r.bmp.w), 'X-Height': String(r.bmp.h)}})
+      : r.job ? await bridgeCall('/api/print/raw', {method: 'POST', headers: {'Content-Type': 'application/octet-stream'}, body: r.job})
+      : {ok: false, status: 501, d: {error: 'bridge too old'}, error: t('bridge.err_too_old')};
+    // 409 is "busy" (asked again) or "media mismatch" (another roll loaded: said).
+    if(res.ok || res.status !== 409 || (res.d && res.d.error === 'media mismatch') || k >= BRIDGE_BUSY_TRIES - 1) return res;
     await sleep(1500);
   }
 }
+// Another roll in the printer than the label was laid out for: said, with
+// a button that reads the rolls again and lays the label out anew.
+function labelMismatch(d){
+  labelHint(t('bridge.mismatch', {name: labelMediaName(d.loaded) || d.loaded || '?'}), true);
+  $('labelRollReload').classList.remove('hidden');
+}
+$('labelRollReload').onclick = async () => {
+  $('labelRollReload').disabled = true;
+  bridgeMedia = null;
+  await bridgeRefresh();
+  $('labelRollReload').disabled = false;
+  $('labelRollReload').classList.add('hidden');
+  labelJob = null; labelPreview();
+};
 async function labelPrintBridge(){
   const ids = labelBatch.length ? labelBatch : [labelJob.id];
   const many = ids.length > 1;
   $('labelPrintBtn').disabled = true;
   try{
-    const {printed, skipped} = await labelEachJob(ids, async (job, i) => {
+    const {printed, skipped} = await labelEachJob(ids, async (r, i) => {
       if(i > 0) await sleep(BRIDGE_HOLD_MS);
       labelHint(many ? t('bridge.sending_n', {i: i + 1, n: ids.length}) : t('bridge.sending'));
-      const res = await bridgeSend(job);
-      if(!res.ok) throw new Error(res.error);
+      const res = await bridgeSend(r);
+      if(!res.ok){ const e = new Error(res.error); e.res = res; throw e; }
     });
     const done = labelDoneText(many, printed, skipped);
     labelHint(done, skipped.length > 0);
     toast(done, skipped.length ? false : true);
     bridgeRefresh();
   }catch(e){
+    const d = e && e.res && e.res.d;
+    if(d && d.error === 'media mismatch'){ labelMismatch(d); toast(t('bridge.err_mismatch_short'), false); return; }
+    // The bridge was replaced by an older one: the next preview builds TSPL.
+    if(d && d.error === 'bridge too old'){ bridgeMedia = null; labelMediaSet(null); }
     const msg = t('bridge.failed', {error: (e && e.message) || e});
     labelHint(msg, true); toast(msg, false);
     bridgeRefresh();
@@ -5556,19 +5804,42 @@ function bridgeShow(){
   $('bridgeDot').style.background = BRIDGE_COLORS[st.cls];
   $('bridgeState').textContent = st.text + last;
   $('labelPrintWrap').classList.toggle('hidden', !labelCanPrint());
+  // The loaded roll and the bridge's API, in More.
+  const roll = bridge.reachable ? (labelMedia ? t('bridge.roll_loaded', {name: labelMedia.name || labelMedia.id, size: labelMediaSize(labelMedia)}) + ' · ' : '') : '';
+  const api = bridge.reachable ? (bridge.api ? t('bridge.api', {v: bridge.api, version: bridge.version || '?'}) : t('bridge.api_old', {version: bridge.version || '?'})) : '';
+  $('bridgeRollInfo').textContent = roll + api;
+  $('bridgeRollInfo').classList.toggle('hidden', !(roll || api));
+  if(bridge.reachable && labelMedia && st.cls !== 'bad') $('bridgeChipText').textContent = t('bridge.chip', {state: st.text}) + ' · ' + (labelMedia.name || labelMedia.id);
 }
 let bridgeAsking = null;
 function bridgeRefresh(){
   if(bridgeAsking) return bridgeAsking;
-  bridgeAsking = fetch('/api/print/status').then(r => r.json()).then(d => {
+  bridgeAsking = fetch('/api/print/status').then(r => r.json()).then(async d => {
     if(d && typeof d.configured === 'boolean') bridge = d;
+    // The rolls: asked again when the loaded one changed (or never asked);
+    // a bridge without rolls (or none set up) lays out the size set by hand.
+    if(bridgeHasRolls() && bridge.reachable){
+      const now = bridge.media && bridge.media.loaded;
+      if(!bridgeMedia || (now && now !== bridgeMedia.loaded)) await bridgeMediaLoad();
+    }else if(!bridge.configured || bridge.reachable){ bridgeMedia = null; labelMediaSet(null); }
   }).catch(() => {
     if(bridge.configured) bridge = Object.assign({}, bridge, {reachable: false});
   }).finally(() => { bridgeAsking = null; bridgeShow(); });
   return bridgeAsking;
 }
+async function bridgeMediaLoad(){
+  const res = await bridgeCall('/api/print/media');
+  if(res.ok && Array.isArray(res.d.media)){
+    bridgeMedia = {loaded: res.d.loaded, media: res.d.media};
+    labelMediaSet(res.d.media.find(m => m && m.id === res.d.loaded) || null);
+  }
+}
+let bridgeUrlSet = '';
 function bridgeSettingsShow(d){
   if(!d || !d.ok) return;
+  bridgeUrlSet = d.url || '';
+  $('bridgeOpen').classList.toggle('hidden', !bridgeUrlSet);
+  if(bridgeUrlSet) $('bridgeOpen').href = bridgeUrlSet + '/';
   $('bridgeUrl').value = d.url || '';
   $('bridgeKey').value = '';
   $('bridgeKey').placeholder = d.key_set ? t('bridge.key_kept') : t('bridge.key_none');
