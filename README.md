@@ -313,6 +313,36 @@ that do print over BLE.
 Only the one configured base address is ever contacted, on fixed paths and
 without following redirects.
 
+#### Rolls (bridge v0.2.0)
+
+A bridge from v0.2.0 on (its status carries `"api"`) knows roll profiles
+(TYPONOS 50 × 30, Dymo 99012 36 × 89, Dymo 99015 54 × 70, a 50 mm receipt
+roll, custom ones) and which one is loaded. The label card shows the loaded
+roll and a picker; the preview, the layout editor and location labels are
+laid out at that roll's size in reading orientation (50 × 30 → 400 × 240
+dots, 99012 → 712 × 288, 99015 → 432 × 560 of which the middle 384 print;
+on a receipt roll labels are 30 mm long). Fonts grow with the room, and on a
+label taller than wide the QR code goes below the lines. The layout
+(lines, QR, flow, 2-on-1) is kept **per roll**; 2-on-1 is offered where
+each half keeps 15 mm. Labels go to the bridge as a 1-bit image of the
+printed area (`/api/print/bitmap?media=<loaded>`); a bridge that was
+switched to another roll answers 409 and the page offers to reload the
+roll. A v0.1.0 bridge (or Web Bluetooth) gets the page's TSPL as before.
+Give f2b its own bridge key with scope `print` (`admin` only if it shall
+switch the loaded roll).
+
+| Endpoint | Permission | |
+|---|---|---|
+| `GET /api/print/media` | `inventory:read` | the bridge's `GET /api/media` (`loaded`, `media[]`) |
+| `POST /api/print/media/loaded` | `settings:update` | `{"id": "dymo-99012"}` → bridge; a key without `admin` scope → `403 {"error":"scope","need":"admin"}` |
+| `POST /api/print/bitmap?media=&copies=` | `inventory:read` | body PBM P4, or raw rows (MSB first, 1 = black) with `X-Width`/`X-Height`, ≤ 512 KiB; the bridge's 409 `media mismatch`, 400 `too large`, 403 `scope` passed on |
+| `POST /api/print/document` | `inventory:read` | JSON document the bridge lays out (≤ 256 KiB); `?preview=1` or `/api/print/document/preview` returns its PBM |
+| `POST /api/print/test?media=` | `inventory:read` | the bridge's test label for a roll |
+| `GET`/`POST /api/label-layout?media=<id>` | — / `settings:update` | the layout kept for that roll (without, or `typonos-50x30`: the one from before) |
+| `GET /api/label/<id>.bits?media=<id>\|loaded` | `inventory:read` | the scale's label at that roll's size (printed part only), with its layout |
+
+On a v0.1.0 bridge (status without `"api"`) these answer `501 {"error":"bridge too old"}`.
+
 ### Sign-in through BamBuddy
 
 With `AUTH_MODE=bambuddy` the page and its API need a BamBuddy user

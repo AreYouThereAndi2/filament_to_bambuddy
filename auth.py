@@ -133,6 +133,12 @@ ROUTE_PERMISSIONS = {
     ("GET", "/api/print/status"): INVENTORY_READ,
     ("POST", "/api/print/raw"): INVENTORY_READ,
     ("POST", "/api/print/test"): INVENTORY_READ,
+    ("GET", "/api/print/media"): INVENTORY_READ,
+    ("POST", "/api/print/bitmap"): INVENTORY_READ,
+    ("POST", "/api/print/document"): INVENTORY_READ,
+    ("POST", "/api/print/document/preview"): INVENTORY_READ,
+    # Which roll is in the printer is the bridge's setting.
+    ("POST", "/api/print/media/loaded"): SETTINGS_UPDATE,
     ("POST", "/api/print/bridge"): SETTINGS_UPDATE,
 }
 # What the page asks to hide or disable what the user may not do.

@@ -191,6 +191,23 @@ Ist eine Druckbrücke eingerichtet, druckt **🖨️ Drucken** immer über sie: 
 
 Geht etwas schief, sagt die App, was: Brücke beschäftigt (druckt gerade), kein Drucker gewählt, Drucker nicht erreichbar (aus oder zu weit weg), API-Schlüssel falsch, Brücke nicht erreichbar (aus oder anderes Netz). Die Adresse der Brücke muss vom **Server** aus erreichbar sein, nicht vom Handy; `printbridge.local` (mDNS) funktioniert in Docker nicht immer, dann die IP-Adresse nehmen.
 
+### Rollen: Dymo 99012, Dymo 99015, TYPONOS 50 × 30, Kassenrolle
+
+Ab Druckbrücke **v0.2.0** kennt die Brücke mehrere **Rollen** (Etikettengrößen) und weiß, welche gerade **eingelegt** ist. Eingebaut sind TYPONOS 50 × 30, **Dymo 99012** (36 × 89 mm), **Dymo 99015** (54 × 70 mm) und eine 50-mm-**Kassenrolle**; eigene Rollen legst du auf der Seite der Brücke an.
+
+- **Rolle wählen:** Unter *Etiketten → Drucken* steht **Eingelegte Rolle** mit der Liste der Brücke und der Druckfläche. Die eingelegte Rolle stellst du an der Brücke um oder direkt hier (dafür braucht der API-Schlüssel, den f2b benutzt, das Recht **admin** an der Brücke, und in f2b das Recht *Einstellungen ändern*).
+- **Etiketten passen sich an:** Vorschau, Layout-Editor und Lagerort-Etiketten werden in der Größe der eingelegten Rolle gesetzt, in Leserichtung (die Brücke dreht selbst):
+  - **TYPONOS 50 × 30:** wie bisher, 50 × 30 mm (gedruckt werden die mittleren 48 mm).
+  - **Dymo 99012:** quer, 89 × 36 mm – Zeilen links mit etwas größerer Schrift, QR-Code rechts in voller Höhe; Lagerort-Etikett mit großem Namen neben dem QR-Code.
+  - **Dymo 99015:** hochkant, 54 × 70 mm (bedruckt werden 48 mm Breite). Auf einem so hohen Etikett steht der QR-Code **unter** den Zeilen (bei „QR links“: darüber), die Zeilen werden größer; beim Lagerort der Name groß oben, der QR-Code darunter.
+  - **Kassenrolle:** Spulen- und Lagerort-Etiketten werden **30 mm lang** gedruckt, wie auf der 50 × 30.
+- **Layout je Rolle:** Zeilen, QR-Code, Verteilung und *2 auf 1* merkt sich die App **pro Rolle** (Spule und Lagerort getrennt). Ein Layout für die Dymo ändert also nichts am 50 × 30-Layout. Eine neue Rolle startet mit dem Layout, das gerade benutzt wird.
+- ***2 auf 1*** gibt es auf jeder Rolle, solange beide Hälften mindestens 15 mm groß bleiben; eine Richtung, die das nicht schafft, ist ausgegraut.
+- **Andere Rolle eingelegt?** Wurde an der Brücke inzwischen umgestellt, druckt sie das Etikett nicht und die App sagt **„Andere Rolle eingelegt: … – Layout neu laden?“**. Der Knopf darunter liest die Rollen neu und setzt das Etikett neu.
+- **Ältere Brücke (v0.1.0):** Keine Rollenauswahl; die App druckt wie bisher mit der Größe aus *Etiketten → Layout* (Breite × Länge) als TSPL.
+
+**API-Schlüssel:** Schlüssel legst du auf der Seite der Druckbrücke an (*Mehr → Druckbrücke* verlinkt sie). Gib f2b einen **eigenen Schlüssel mit dem Recht `print`**; `admin` nur, wenn f2b die eingelegte Rolle umstellen soll. *Mehr → Druckbrücke* zeigt die eingelegte Rolle und die API-Version der Brücke.
+
 ## Was wurde erkannt? Etikett-Foto und eingefügte Titel
 
 Nach **Etikett fotografieren** oder **Ausfüllen** (eingefügter Titel) erscheint im Formular **„🔍 So wurde der Text gelesen“**:
