@@ -99,6 +99,38 @@ class TestInventory:
         s = d["spools"][0]
         assert s["remaining"] == 120 and s["added"] == "2026-10-18" and s["tag_uid"] == "04AA"
 
+    @pytest.mark.parametrize("mode,base,path,key", [
+        ("local", "/api/v1/inventory", "/assignments", "spool_id"),
+        ("spoolman", "/api/v1/spoolman/inventory", "/slot-assignments/all", "spoolman_spool_id")])
+    def test_says_which_printer_a_spool_is_in(self, client, mode, base, path, key):
+        _mode(mode)
+        app_module._inventory_forget()
+        spools = [dict(_SPOOLS[0], id=i) for i in (1, 2, 3, 4)]
+        rows = [{key: 1, "printer_id": 1, "printer_name": "P1S", "ams_id": 1, "tray_id": 2},
+                {key: 2, "printer_id": 1, "printer_name": "P1S", "ams_id": 128, "tray_id": 0},
+                {key: 3, "printer_id": 2, "printer_name": None, "ams_id": 255, "tray_id": 0}, "junk"]
+
+        def get(url, *a, **k):
+            return _resp(payload=rows if url == f"http://bb{base}{path}" else spools)
+        with patch("requests.get", side_effect=get), patch.object(app_module, "_inventory_base", return_value=base):
+            d = client.get("/api/inventory").get_json()
+        assert [s["loaded"] for s in d["spools"]] == [
+            {"printer": "P1S", "bay": "B3"}, {"printer": "P1S", "bay": "HT-A"}, {"printer": "", "bay": "Ext"}, None]
+        # The place in the storage is not touched by it.
+        assert {s["storage_location"] for s in d["spools"]} == {"A1"}
+
+    def test_list_stays_without_the_assignments(self, client):
+        _mode("local")
+        app_module._inventory_forget()
+
+        def get(url, *a, **k):
+            if url.endswith("/assignments"):
+                raise OSError("gone")
+            return _resp(payload=_SPOOLS)
+        with patch("requests.get", side_effect=get):
+            d = client.get("/api/inventory").get_json()
+        assert d["ok"] and d["spools"][0]["loaded"] is None
+
     def test_archive(self, client):
         _mode("spoolman")
         app_module._inventory_cache.update(at=1e12, list=[{"id": 9}], base="/api/v1/spoolman/inventory")

@@ -2094,6 +2094,42 @@ def _compact_spool(raw: dict) -> dict | None:
     return out
 
 
+# Which bay of which printer a spool sits in, as Bambuddy records it.
+_ASSIGNMENT_PATHS = {
+    "/api/v1/inventory": ("/assignments", "spool_id"),
+    "/api/v1/spoolman/inventory": ("/slot-assignments/all", "spoolman_spool_id"),
+}
+
+
+def _ams_bay(ams_id: int, tray_id: int) -> str:
+    """A bay the way Bambuddy names it: A2, HT-A, or Ext for the spool holder."""
+    if ams_id in (254, 255):
+        return "Ext"
+    if ams_id >= 128:
+        return f"HT-{chr(65 + (ams_id - 128) % 26)}"
+    return f"{chr(65 + ams_id % 26)}{tray_id + 1}"
+
+
+def _loaded_spools(base: str) -> dict:
+    """{spool id: {"printer", "bay"}} for the spools that are in a printer.
+    Only a mark on the list: when Bambuddy refuses it, the list goes without."""
+    path, key = _ASSIGNMENT_PATHS.get(base, _ASSIGNMENT_PATHS["/api/v1/inventory"])
+    try:
+        r = requests.get(f"{BAMBUDDY_URL}{base}{path}", headers=_bb_headers(), timeout=10)
+        rows = r.json() if r.ok else []
+    except Exception as e:
+        log.warning("AMS assignments not read: %s", e)
+        return {}
+    loaded = {}
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        sid, ams_id, tray_id = row.get(key), row.get("ams_id"), row.get("tray_id")
+        if isinstance(sid, int) and isinstance(ams_id, int) and isinstance(tray_id, int) and ams_id >= 0:
+            loaded[sid] = {"printer": str(row.get("printer_name") or ""), "bay": _ams_bay(ams_id, tray_id)}
+    return loaded
+
+
 def _inventory_forget():
     _inventory_cache.update(at=0.0, list=None)
 
@@ -2179,6 +2215,9 @@ def _read_inventory(fresh: bool = False) -> tuple[list | None, str | None, int |
     if not r.ok or not isinstance(r.json(), list):
         return None, "failed", r.status_code
     spools = [s for s in (_compact_spool(x) for x in r.json()) if s]
+    loaded = _loaded_spools(base) if spools else {}
+    for s in spools:
+        s["loaded"] = loaded.get(s["id"])
     c.update(at=now, base=base, list=spools, who=who)
     return spools, None, None
 
