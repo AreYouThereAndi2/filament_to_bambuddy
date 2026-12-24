@@ -1281,7 +1281,7 @@
         <button type="button" role="radio" data-mode="dark" aria-checked="false" class="with-ico"><svg class="ico" aria-hidden="true"><use href="#i-moon"/></svg><span>{{ t('nav.theme_dark') }}</span></button>
       </div>
       <label for="langPick">{{ t('nav.language') }}</label>
-      {% set lang_names = {'de': 'Deutsch', 'en': 'English', 'es': 'Español', 'fr': 'Français', 'it': 'Italiano', 'ja': '日本語', 'ko': '한국어', 'pt-br': 'Português (Brasil)', 'tr': 'Türkçe', 'zh-cn': '简体中文', 'zh-tw': '繁體中文'} %}
+      {% set lang_names = {'de': 'Deutsch', 'en': 'English'} %}
       <select id="langPick">
         {% for code in supported_langs %}<option value="{{ code }}"{% if code == lang|lower %} selected{% endif %}>{{ lang_names.get(code, code) }}</option>{% endfor %}
       </select>
@@ -2221,8 +2221,7 @@ function badgeFor(source){
 // ASIN (B0...) is the listing itself, so the link opens it; an FNSKU (X00...)
 // is a seller's warehouse label that Amazon resolves for nobody, so the link
 // goes to the orders, where the article's name can be copied.
-const AMAZON_TLD = {de:'de', fr:'fr', it:'it', es:'es', ja:'co.jp', 'pt-br':'com.br', tr:'com.tr'};
-function amazonHost(){ return 'https://www.amazon.' + (AMAZON_TLD[I18N_LANG] || 'com'); }
+function amazonHost(){ return 'https://www.amazon.' + (I18N_LANG === 'de' ? 'de' : 'com'); }
 // What the shop app or browser copied with Share -> Copy: works the same on
 // iPhone and Android, in Safari, Chrome, a built-in browser or the Amazon app.
 $('clipBtn').onclick = async () => {
