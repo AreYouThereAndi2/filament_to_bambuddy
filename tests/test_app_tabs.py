@@ -48,7 +48,7 @@ def test_page_texts_translated_in_every_language():
 
 
 def test_language_choice_lists_every_language():
-    html = _page("fr")
+    html = _page("de")
     options = re.findall(r'<option value="([a-z-]+)"( selected)?>', html.split('id="langPick"')[1].split("</select>")[0])
     assert [code for code, _ in options] == i18n.SUPPORTED_LANGS
-    assert dict(options)["fr"] == " selected"
+    assert dict(options)["de"] == " selected"

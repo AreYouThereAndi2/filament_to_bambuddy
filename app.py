@@ -1364,11 +1364,6 @@ def _offer_price(gtin: str | None, all_codes: list) -> dict | None:
     return None
 
 
-def _extract_barcode(text: str) -> str | None:
-    """Pull a printed barcode (UPC/EAN/GTIN) out of free text — see label_reader.extract_barcode."""
-    return label_reader.extract_barcode(text)
-
-
 # A label photo's OCR text is a few hundred characters; this bounds what a
 # request can make the parser chew on.
 _MAX_PARSE_TEXT = 20_000
