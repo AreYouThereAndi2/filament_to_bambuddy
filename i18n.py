@@ -166,6 +166,8 @@ EN = {
         "material_required": "Material is required",
         "added": "Added {count} spool",
         "added_plural": "Added {count} spools",
+        "partial": "Added {count} of {requested} spools, then it stopped: {error}. Quantity now holds the rest.",
+        "partial_mode": "Bambuddy switched its inventory",
         "failed": "Failed",
         "request_failed": "Request failed",
     },
@@ -358,6 +360,7 @@ EN = {
     "spool": {
         "replace_rfid": "This spool is linked by its Bambu RFID, which the AMS and the scale know it by. Behind Spoolman a spool has one tag: replace it with this one?",
         "bambu_rfid": "Bambu RFID linked",
+        "loaded": "In the printer: {bay} · {printer}",
         "net_hint": "What is left is net, without the empty spool ({core} g). Weighed with the spool? Enter that on the right.",
         "gross": "Weighed (gross, g)",
         "empty": "Empty: archive",
@@ -882,6 +885,8 @@ DE = {
         "material_required": "Material ist erforderlich",
         "added": "{count} Spule hinzugefügt",
         "added_plural": "{count} Spulen hinzugefügt",
+        "partial": "{count} von {requested} Spulen angelegt, dann abgebrochen: {error}. Bei Menge steht jetzt der Rest.",
+        "partial_mode": "BamBuddy hat das Inventar umgeschaltet",
         "failed": "Fehlgeschlagen",
         "request_failed": "Anfrage fehlgeschlagen",
     },
@@ -1074,6 +1079,7 @@ DE = {
     "spool": {
         "replace_rfid": "Diese Spule ist über ihren Bambu-RFID verknüpft, daran erkennen AMS und Waage sie. Hinter Spoolman hat eine Spule nur einen Tag: durch diesen ersetzen?",
         "bambu_rfid": "Bambu-RFID verknüpft",
+        "loaded": "Im Drucker: {bay} · {printer}",
         "net_hint": "Rest ist netto, ohne Leerspule ({core} g). Mit Spule gewogen? Das rechts eintragen.",
         "gross": "Gewogen (brutto, g)",
         "empty": "Leer: archivieren",

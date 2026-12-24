@@ -277,14 +277,32 @@ def sku_shaped_tokens(text: str) -> list[str]:
     return [t.strip(".:").upper() for t in tokens if _is_sku_shaped(t.strip(".:"))]
 
 
+_FILAMENT_CODE_CAPTION = re.compile(r"FILAMENT\s*CODE", re.IGNORECASE)
+_FIVE_DIGITS = re.compile(r"(?<![\d.])\d{5}(?![\d.])")
+
+
+def filament_codes(text: str) -> list[str]:
+    """Bambu Lab's five-digit "Filament Code" (e.g. 30603), an article number
+    in both lookup databases. Five digits alone say too little, so they count
+    only with the caption in the text. OCR often reads the caption and the
+    value as separate columns: without a value on the caption's own line, any
+    line of exactly five digits counts."""
+    lines = [ln.strip() for ln in (text or "").splitlines()]
+    captions = [m for m in map(_FILAMENT_CODE_CAPTION.search, lines) if m]
+    if not captions:
+        return []
+    same_line = [v.group() for v in (_FIVE_DIGITS.search(m.string, m.end()) for m in captions) if v]
+    return list(dict.fromkeys(same_line or (ln for ln in lines if re.fullmatch(r"\d{5}", ln))))
+
+
 def code_candidates(text: str, barcodes: list[str] | None = None, classify=None,
                     loose: bool = True) -> list[str]:
     """Codes to look up, best first, at most MAX_CANDIDATES.
 
     Decoded barcodes that are GTINs, the EAN/UPC printed on the label, any
-    other decoded barcode, the SKU printed after a "SKU" heading, then (with
-    ``loose``, for a label photo) any other SKU-shaped token. Amazon FNSKU
-    stickers are dropped. ``classify`` is app._classify_code (injected to
+    other decoded barcode, the Bambu Filament Code, the SKU printed after a
+    "SKU" heading, then (with ``loose``, for a label photo) any other
+    SKU-shaped token. Amazon FNSKU stickers are dropped. ``classify`` is app._classify_code (injected to
     avoid a circular import).
     """
     out: list[str] = []
@@ -304,6 +322,8 @@ def code_candidates(text: str, barcodes: list[str] | None = None, classify=None,
     if printed:
         add(printed)
     for code in decoded:
+        add(code)
+    for code in filament_codes(text):
         add(code)
     for sku in labelled_skus(text):
         if not is_amazon_stock_code(sku):
