@@ -20,7 +20,9 @@ Diese Anleitung gilt für den Fork [AreYouThereAndi2/filament_to_bambuddy](https
 
 ## Neu installieren
 
-Per SSH auf den Server:
+**Auf ZimaOS** geht es ohne SSH und ohne Bauen: [ZIMAOS.md](ZIMAOS.md) hat ein fertiges YAML zum Einfügen.
+
+Sonst per SSH auf den Server:
 
 ```bash
 cd /DATA/AppData            # oder ein anderer Ordner für eigene Apps
@@ -86,7 +88,7 @@ Auf dem Server läuft im Moment ein Container, in den Gemini `app.py` und `index
    Dann `docker compose up -d --build`.
 5. **Prüfen:** `docker logs filament_to_bambuddy` darf keinen `ModuleNotFoundError` zeigen. Die Seite muss beim Scan einer Amazon-EAN die Plakette „EAN-Datenbank (UPCitemdb)“ und einen Preisvorschlag anzeigen.
 
-> Hat CasaOS den alten Container aus einem fertigen Image (`ghcr.io/hibikipr/...`) gestartet, enthält das Image keine der neuen Funktionen. Gebaut wird jetzt immer aus dem Fork (`build: .`).
+> Hat CasaOS den alten Container aus einem fertigen Image (`ghcr.io/hibikipr/...`) gestartet, enthält das Image keine der neuen Funktionen. Richtig ist das Image dieses Forks, `ghcr.io/areyouthereandi2/filament_to_bambuddy`, oder selbst bauen (`build: .`).
 
 ## Aktualisieren
 
