@@ -238,6 +238,9 @@ under **Actions** in the repository; until then build from the checkout.)
 (After the first publish, set the package's visibility to **Public** in your
 GitHub package settings if you want to pull it without authenticating.)
 
+On **ZimaOS**, paste the ready-made compose file from [ZIMAOS.md](ZIMAOS.md) (German) into
+*Install a customized app*.
+
 The app is then on port **8088**. To add it to an existing stack, drop this
 service into your compose (point `env_file` or `environment` at your config):
 
